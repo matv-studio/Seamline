@@ -37,6 +37,7 @@ id_type!(MemberId);
 id_type!(EventId);
 id_type!(TaskId);
 id_type!(GroupId);
+id_type!(PageId);
 
 /// Columns have stable string ids: built-in ones are readable (`"username"`),
 /// custom ones are UUIDs.
