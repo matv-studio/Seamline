@@ -34,6 +34,8 @@ id_type!(EntryId);
 id_type!(ContactId);
 id_type!(SpaceId);
 id_type!(MemberId);
+id_type!(EventId);
+id_type!(TaskId);
 
 /// Columns have stable string ids: built-in ones are readable (`"username"`),
 /// custom ones are UUIDs.
