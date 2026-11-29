@@ -1841,7 +1841,7 @@ async fn push(
         let refuse = |refused: &mut Vec<(String, String)>| {
             refused.push((row.kind.clone(), row.id.clone()));
         };
-        if !matches!(row.kind.as_str(), "entry" | "contact")
+        if !cleis_core::RECORD_KINDS.contains(&row.kind.as_str())
             || !has_key(&conn, row.space, caller.id)?
             || key_gen(&conn, row.space)? != Some(row.key_gen)
         {
