@@ -1790,28 +1790,69 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
     if rows.len() == PAGE {
         upto = upto.min(rows.last().map_or(upto, |r| r.1));
     }
+    // D-157: files make big rows; the answer stops at PULL_BYTES (always one row at least).
+    let mut bytes = 0usize;
+    if let Some(cut) = rows.iter().position(|r| {
+        bytes += r.0.sealed.len();
+        bytes > cleis_core::org::PULL_BYTES
+    }) {
+        let keep = cut.max(1);
+        if keep < rows.len() {
+            upto = upto.min(rows[keep - 1].1);
+        }
+    }
     if purged.len() == PAGE {
         upto = upto.min(purged.last().map_or(upto, |p| p.2));
     }
     rows.retain(|r| r.1 <= upto);
     purged.retain(|p| p.2 <= upto);
     let mut out: Vec<Row> = rows.into_iter().map(|r| r.0).collect();
-    for s in req.full {
+    let mut bytes: usize = out.iter().map(|r| r.sealed.len()).sum();
+    // Spaces asked whole, in `(kind, id)` order, resumed after `full_after` for the first; what
+    // does not fit comes back as `full_rest` / `full_after` for the next answer.
+    let mut full_rest = vec![];
+    let mut full_after = None;
+    let mut after = req.full_after;
+    let mut spaces = req.full.into_iter();
+    while let Some(s) = spaces.next() {
         if !in_space(&conn, s, caller.id)? {
+            after = None;
             continue;
         }
-        let mut st = conn.prepare(&format!("SELECT {ROW_COLS} FROM records WHERE space = ?1"))?;
-        for r in st.query_map([s.to_string()], row_from)? {
+        let (k0, i0) = after.take().unwrap_or_default();
+        let mut st = conn.prepare(&format!(
+            "SELECT {ROW_COLS} FROM records WHERE space = ?1 AND (kind > ?2 OR (kind = ?2 AND id > ?3)) ORDER BY kind, id"
+        ))?;
+        let mut stopped = None;
+        for r in st.query_map(params![s.to_string(), k0, i0], row_from)? {
             let r = r?;
-            if !out.iter().any(|o| o.kind == r.kind && o.id == r.id) {
-                out.push(r);
+            if out.iter().any(|o| o.kind == r.kind && o.id == r.id) {
+                continue;
             }
+            if bytes + r.sealed.len() > cleis_core::org::PULL_BYTES && !out.is_empty() {
+                stopped = Some(());
+                break;
+            }
+            bytes += r.sealed.len();
+            full_after = Some((r.kind.clone(), r.id.clone()));
+            out.push(r);
         }
+        if stopped.is_some() {
+            full_rest.push(s);
+            full_rest.extend(spaces);
+            break;
+        }
+        full_after = None;
+    }
+    if full_rest.is_empty() {
+        full_after = None;
     }
     Ok(Json(Changes {
         rows: out,
         purged: purged.into_iter().map(|p| (p.0, p.1)).collect(),
         seq: upto,
+        full_rest,
+        full_after,
     }))
 }
 

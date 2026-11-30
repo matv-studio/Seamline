@@ -238,6 +238,7 @@ fn organization_flow() {
                 rows: vec![row(general, &k1, "a", "Figma", 1000, 1)],
                 purged: vec![],
                 seq: 0,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -321,6 +322,7 @@ fn organization_flow() {
             &Pull {
                 since: 0,
                 full: vec![],
+                full_after: None,
             },
         )
         .unwrap();
@@ -334,6 +336,7 @@ fn organization_flow() {
                 rows: vec![row(general, &k1, "b", "Slack", 2000, 1)],
                 purged: vec![],
                 seq: 0,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -360,6 +363,7 @@ fn organization_flow() {
                 rows: vec![row(general, &k1, "a", "Figma 2", 3000, 1)],
                 purged: vec![],
                 seq: 0,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -372,6 +376,7 @@ fn organization_flow() {
                 rows: vec![row(general, &k1, "a", "Figma old", 2500, 1)],
                 purged: vec![],
                 seq: 0,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -394,6 +399,7 @@ fn organization_flow() {
             &Pull {
                 since: 1,
                 full: vec![],
+                full_after: None,
             },
         )
         .unwrap();
@@ -414,6 +420,7 @@ fn organization_flow() {
             &Pull {
                 since: 0,
                 full: vec![],
+                full_after: None,
             },
         )
         .unwrap_err();
@@ -437,6 +444,7 @@ fn organization_flow() {
             &Pull {
                 since: 0,
                 full: vec![],
+                full_after: None,
             },
         )
         .unwrap();
@@ -804,6 +812,7 @@ fn organization_flow() {
             &Pull {
                 since: 0,
                 full: vec![general],
+                full_after: None,
             },
         )
         .unwrap();
@@ -844,6 +853,7 @@ fn organization_flow() {
                 rows: vec![row(general, &k1, "c", "old key", 9000, 1)],
                 purged: vec![],
                 seq: 0,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -857,6 +867,7 @@ fn organization_flow() {
                 rows: vec![],
                 purged: vec![("entry".into(), "a".into())],
                 seq: 0,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -867,6 +878,7 @@ fn organization_flow() {
             &Pull {
                 since: st.seq,
                 full: vec![],
+                full_after: None,
             },
         )
         .unwrap();
@@ -1443,5 +1455,139 @@ fn logo_and_deletion() {
         .unwrap();
     assert_eq!(n, 0);
     drop(conn);
+    srv.stop();
+}
+
+/// D-157: a vault with files makes big rows (4 MiB pieces); a pull answer stops at PULL_BYTES,
+/// the change stream resuming from its number and a space asked whole from its cursor, until
+/// every row has come, each once.
+#[test]
+fn big_pulls_come_in_parts() {
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let srv = Server::start(dir.clone());
+    let mut lea = join(&srv.addr, &code, "Lea Martin", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let org = KeyPair::generate().unwrap();
+    let org_secret = SymmetricKey::from_bytes(*org.secret_bytes());
+    let _: PushReply = lea
+        .client
+        .call(
+            "/v1/admin-keys",
+            &AdminKeys {
+                org_public: Some(org.public().0.to_vec()),
+                wraps: vec![Wrap {
+                    space: SpaceId(uuid::Uuid::nil()),
+                    member: lea.member,
+                    wrapped: wrap_key(&lea.account.public(), &org_secret, b"cleis/org-key")
+                        .unwrap(),
+                }],
+            },
+        )
+        .unwrap();
+    let space = SpaceId::new();
+    let k = SymmetricKey::generate().unwrap();
+    let _: PushReply = lea
+        .client
+        .call(
+            "/v1/spaces",
+            &NewSpace {
+                id: space,
+                sealed: seal(&k, b"space", b"Files").unwrap(),
+                mode: SpaceMode::Standard,
+                reserved: false,
+                wrapped: wrap_key(&lea.account.public(), &k, space.0.as_bytes()).unwrap(),
+                org_wrapped: Some(wrap_key(&org.public(), &k, space.0.as_bytes()).unwrap()),
+                recovery_wrapped: None,
+            },
+        )
+        .unwrap();
+    // 14 pieces of 4 MiB (56 MiB) and a small entry, pushed 3 at a time like the app.
+    let piece = |n: u32| Row {
+        kind: "blob".into(),
+        id: format!("file.{n}"),
+        space,
+        sealed: vec![n as u8; 4 << 20],
+        rev: 1,
+        updated: 0,
+        deleted: None,
+        changed: 1000 + i64::from(n),
+        key_gen: 1,
+    };
+    let mut all: Vec<Row> = (0..14).map(piece).collect();
+    all.push(row(space, &k, "a", "Figma", 900, 1));
+    for chunk in all.chunks(3) {
+        let r: PushReply = lea
+            .client
+            .call(
+                "/v1/push",
+                &Changes {
+                    rows: chunk.to_vec(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(r.refused.is_empty(), "{:?}", r.refused);
+    }
+    let mut want: Vec<String> = all.iter().map(|r| format!("{}/{}", r.kind, r.id)).collect();
+    want.sort();
+
+    // The change stream: several answers, none over the bound (one row past it at most).
+    let mut got = vec![];
+    let mut since = 0;
+    let mut answers = 0;
+    loop {
+        let ch: Changes = lea
+            .client
+            .call(
+                "/v1/pull",
+                &Pull {
+                    since,
+                    full: vec![],
+                    full_after: None,
+                },
+            )
+            .unwrap();
+        if ch.rows.is_empty() {
+            break;
+        }
+        answers += 1;
+        let bytes: usize = ch.rows.iter().map(|r| r.sealed.len()).sum();
+        assert!(bytes <= PULL_BYTES + (4 << 20), "{bytes}");
+        got.extend(ch.rows.iter().map(|r| format!("{}/{}", r.kind, r.id)));
+        assert!(ch.seq > since);
+        since = ch.seq;
+    }
+    got.sort();
+    assert_eq!(got, want);
+    assert!(answers >= 3, "{answers}");
+
+    // The space asked whole: resumed from its cursor, every row once.
+    let mut got = vec![];
+    let (mut full, mut after) = (vec![space], None);
+    for _ in 0..20 {
+        let ch: Changes = lea
+            .client
+            .call(
+                "/v1/pull",
+                &Pull {
+                    since,
+                    full: std::mem::take(&mut full),
+                    full_after: after.take(),
+                },
+            )
+            .unwrap();
+        got.extend(ch.rows.iter().map(|r| format!("{}/{}", r.kind, r.id)));
+        if ch.full_rest.is_empty() {
+            assert!(ch.full_after.is_none());
+            break;
+        }
+        assert_eq!(ch.full_rest, vec![space]);
+        full = ch.full_rest;
+        after = ch.full_after;
+        assert!(after.is_some());
+    }
+    got.sort();
+    assert_eq!(got, want);
     srv.stop();
 }

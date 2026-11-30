@@ -993,7 +993,15 @@ pub struct Pull {
     /// member).
     #[serde(default)]
     pub full: Vec<SpaceId>,
+    /// Where the first of `full` resumes: the last `(kind, id)` already sent (D-157: a space
+    /// with files comes in several answers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_after: Option<(String, String)>,
 }
+
+/// Bytes of sealed rows a pull answer carries at most (at least one row): a vault with files
+/// comes in several answers (D-157).
+pub const PULL_BYTES: usize = 24 << 20;
 
 /// What an invitation code is for, asked before joining (first launch shows it).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1027,6 +1035,11 @@ pub struct Changes {
     /// `(kind, id)` erased for good.
     pub purged: Vec<(String, String)>,
     pub seq: u64,
+    /// Spaces asked whole not finished in this answer (the first resumes after `full_after`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub full_rest: Vec<SpaceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_after: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
