@@ -54,6 +54,9 @@ pub enum Trust {
     Pinned(Vec<[u8; 32]>),
     /// First contact: the hash must start with these bytes from the invitation code.
     Prefix([u8; 10]),
+    /// D-174: a server of one's own seen for the first time (a NAS): any certificate, its hash
+    /// given back to be shown and pinned once the person trusts it.
+    FirstSight,
 }
 
 impl Trust {
@@ -61,6 +64,7 @@ impl Trust {
         match self {
             Trust::Pinned(p) => p.contains(hash),
             Trust::Prefix(p) => hash[..10] == p[..],
+            Trust::FirstSight => true,
         }
     }
 }
@@ -154,6 +158,8 @@ pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
     pub cert: [u8; 32],
+    /// The `ETag` header, when there is one (D-174: WebDAV).
+    pub etag: Option<String>,
 }
 
 impl Client {
@@ -241,6 +247,65 @@ impl Client {
         read_response(BufReader::new(tls), cert)
     }
 
+    /// D-174: one request with headers of one's own (WebDAV on a NAS): `path` from the
+    /// address's root, the body as it is; a HEAD answer is read without a body.
+    pub fn request(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> Result<Response, NetError> {
+        let provider = provider();
+        let verifier = Arc::new(Pinned {
+            trust: self.trust.clone(),
+            seen: Mutex::new(None),
+            algs: provider.signature_verification_algorithms,
+        });
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| NetError::Tls(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier.clone())
+            .with_no_client_auth();
+        let name = ServerName::try_from(self.host().to_owned())
+            .map_err(|e| NetError::Unreachable(e.to_string()))?;
+        let conn = ClientConnection::new(Arc::new(config), name)
+            .map_err(|e| NetError::Tls(e.to_string()))?;
+        let addr = self
+            .address
+            .to_socket_addrs()
+            .map_err(|e| NetError::Unreachable(e.to_string()))?
+            .next()
+            .ok_or_else(|| NetError::Unreachable(self.address.clone()))?;
+        let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5).min(self.timeout))
+            .map_err(|e| NetError::Unreachable(e.to_string()))?;
+        tcp.set_read_timeout(Some(self.timeout)).ok();
+        tcp.set_write_timeout(Some(self.timeout)).ok();
+        let mut tls = StreamOwned::new(conn, tcp);
+        let body = body.unwrap_or_default();
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: Cleis/{}\r\nContent-Length: {}\r\n",
+            self.address,
+            env!("CARGO_PKG_VERSION"),
+            body.len()
+        );
+        for (k, v) in headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        head.push_str("\r\n");
+        let written = tls
+            .write_all(head.as_bytes())
+            .and_then(|_| tls.write_all(body))
+            .and_then(|_| tls.flush());
+        let seen = verifier.seen.lock().ok().and_then(|s| *s);
+        if let Err(e) = written {
+            return Err(tls_error(e, seen.is_some_and(|h| !self.trust.accepts(&h))));
+        }
+        let cert = seen.ok_or_else(|| NetError::Tls("no certificate".into()))?;
+        read_response_of(BufReader::new(tls), cert, method == "HEAD")
+    }
+
     /// POST a JSON body, read a JSON answer. A refusal becomes [`NetError::Api`].
     pub fn call<Q: Serialize, R: DeserializeOwned>(
         &self,
@@ -298,7 +363,15 @@ fn tls_error(e: std::io::Error, untrusted: bool) -> NetError {
 
 const MAX_BODY: usize = 256 * 1024 * 1024;
 
-fn read_response<R: Read>(mut r: BufReader<R>, cert: [u8; 32]) -> Result<Response, NetError> {
+fn read_response<R: Read>(r: BufReader<R>, cert: [u8; 32]) -> Result<Response, NetError> {
+    read_response_of(r, cert, false)
+}
+
+fn read_response_of<R: Read>(
+    mut r: BufReader<R>,
+    cert: [u8; 32],
+    no_body: bool,
+) -> Result<Response, NetError> {
     let io = |e: std::io::Error| NetError::Bad(e.to_string());
     let mut line = String::new();
     r.read_line(&mut line).map_err(io)?;
@@ -309,6 +382,7 @@ fn read_response<R: Read>(mut r: BufReader<R>, cert: [u8; 32]) -> Result<Respons
         .ok_or_else(|| NetError::Bad(format!("status line {line:?}")))?;
     let mut length = None;
     let mut chunked = false;
+    let mut etag = None;
     loop {
         line.clear();
         if r.read_line(&mut line).map_err(io)? == 0 {
@@ -324,10 +398,20 @@ fn read_response<R: Read>(mut r: BufReader<R>, cert: [u8; 32]) -> Result<Respons
                 length = v.parse::<usize>().ok();
             } else if k.eq_ignore_ascii_case("transfer-encoding") {
                 chunked = v.eq_ignore_ascii_case("chunked");
+            } else if k.eq_ignore_ascii_case("etag") {
+                etag = Some(v.to_owned());
             }
         }
     }
     let mut body = vec![];
+    if no_body || status == 204 || status == 304 {
+        return Ok(Response {
+            status,
+            body,
+            cert,
+            etag,
+        });
+    }
     if chunked {
         loop {
             line.clear();
@@ -356,7 +440,12 @@ fn read_response<R: Read>(mut r: BufReader<R>, cert: [u8; 32]) -> Result<Respons
         // Ends with the connection; a TLS close without close_notify still ends the body.
         let _ = r.take(MAX_BODY as u64).read_to_end(&mut body);
     }
-    Ok(Response { status, body, cert })
+    Ok(Response {
+        status,
+        body,
+        cert,
+        etag,
+    })
 }
 
 #[cfg(test)]
