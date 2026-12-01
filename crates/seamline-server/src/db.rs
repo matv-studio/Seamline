@@ -104,6 +104,7 @@ pub fn configure(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS used_tokens (hash BLOB PRIMARY KEY, expires INTEGER NOT NULL) STRICT;
          CREATE TABLE IF NOT EXISTS code_sends (member TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
          CREATE TABLE IF NOT EXISTS pin_ok (member TEXT NOT NULL, device TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY (member, device)) STRICT;
+         CREATE TABLE IF NOT EXISTS published (member TEXT PRIMARY KEY REFERENCES members(id), token_hash BLOB NOT NULL UNIQUE, ics BLOB NOT NULL, updated INTEGER NOT NULL) STRICT;
          UPDATE members SET factor = 'authenticator_app' WHERE totp IS NOT NULL AND factor IS NULL;",
     )?;
     Ok(())

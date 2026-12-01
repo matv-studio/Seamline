@@ -1591,3 +1591,62 @@ fn big_pulls_come_in_parts() {
     assert_eq!(got, want);
     srv.stop();
 }
+
+/// D-163: my calendar published as a link, read without a session by its token only; another
+/// token, or none published, reads nothing.
+#[test]
+fn published_calendar() {
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let srv = Server::start(dir);
+    let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let token = "abcdefghijklmnopqrstuvwxyz";
+    let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n";
+    let _: serde_json::Value = lea
+        .client
+        .call(
+            "/v1/me/calendar",
+            &PublishCalendar {
+                token: token.into(),
+                ics: Some(ics.into()),
+            },
+        )
+        .unwrap();
+    let mut anyone = lea.client.clone();
+    anyone.token = None;
+    let r = anyone
+        .send("GET", &format!("/cal/{token}.ics"), None)
+        .unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, ics.as_bytes());
+    let r = anyone
+        .send("GET", "/cal/zzzzzzzzzzzzzzzzzzzzzzzz.ics", None)
+        .unwrap();
+    assert_eq!(r.status, 404);
+    // A short token or something that is not a calendar is refused.
+    let bad: Result<serde_json::Value, NetError> = lea.client.call(
+        "/v1/me/calendar",
+        &PublishCalendar {
+            token: "short".into(),
+            ics: Some(ics.into()),
+        },
+    );
+    assert_eq!(bad.unwrap_err().code(), Some("bad_request"));
+    // Stopped: the link reads nothing.
+    let _: serde_json::Value = lea
+        .client
+        .call(
+            "/v1/me/calendar",
+            &PublishCalendar {
+                token: token.into(),
+                ics: None,
+            },
+        )
+        .unwrap();
+    let r = anyone
+        .send("GET", &format!("/cal/{token}.ics"), None)
+        .unwrap();
+    assert_eq!(r.status, 404);
+    srv.stop();
+}

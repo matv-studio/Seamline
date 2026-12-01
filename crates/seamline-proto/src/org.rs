@@ -1213,6 +1213,18 @@ pub struct ProfileChange {
     pub photo: Option<String>,
 }
 
+/// My calendar published as a link (D-163): the server serves `ics` at `/cal/<token>.ics` to
+/// anyone holding the link; `None` stops it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PublishCalendar {
+    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ics: Option<String>,
+}
+
+/// Largest published calendar kept by the server.
+pub const PUBLISHED_MAX: usize = 4 * 1024 * 1024;
+
 /// Largest member photo kept by the server (a 96 px JPEG weighs about 5 KB).
 pub const PHOTO_MAX: usize = 24 * 1024;
 

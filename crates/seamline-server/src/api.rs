@@ -59,6 +59,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/me", post(profile))
         .route("/v1/me/devices", post(devices))
         .route("/v1/me/devices/sign-out", post(sign_out))
+        .route("/v1/me/calendar", post(publish_calendar))
+        .route("/cal/{file}", get(published_calendar))
         .route("/v1/spaces/update", post(update_space))
         .route("/v1/spaces/delete", post(delete_space))
         .route("/v1/me/code", post(code_setup))
@@ -2882,6 +2884,81 @@ async fn restore(
 }
 
 // ---------- Profile, devices, spaces (D-60) ----------
+
+/// My calendar published as a link (D-163): stored as given (the member chose to show it to
+/// anyone holding the link), found again by the hash of its secret token.
+async fn publish_calendar(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<PublishCalendar>,
+) -> Res<serde_json::Value> {
+    caller.full()?;
+    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    match req.ics {
+        None => {
+            conn.execute(
+                "DELETE FROM published WHERE member = ?1",
+                [caller.id.to_string()],
+            )?;
+        }
+        Some(ics) => {
+            let token = req.token.trim();
+            if token.len() < 20 || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Err(ApiErr::bad("Bad link."));
+            }
+            if ics.len() > PUBLISHED_MAX || !ics.starts_with("BEGIN:VCALENDAR") {
+                return Err(ApiErr::bad("The calendar is too large."));
+            }
+            conn.execute(
+                "INSERT INTO published(member, token_hash, ics, updated) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(member) DO UPDATE SET token_hash = excluded.token_hash,
+                 ics = excluded.ics, updated = excluded.updated",
+                params![
+                    caller.id.to_string(),
+                    sha256(token.as_bytes()).to_vec(),
+                    ics.into_bytes(),
+                    now()
+                ],
+            )?;
+        }
+    }
+    Ok(Json(serde_json::json!({})))
+}
+
+/// `GET /cal/<token>.ics`: a published calendar, to anyone holding its link (no session).
+async fn published_calendar(
+    State(app): State<Arc<App>>,
+    axum::extract::Path(file): axum::extract::Path<String>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let token = file.strip_suffix(".ics").unwrap_or(&file);
+    let found: Option<Vec<u8>> = {
+        let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT p.ics FROM published p JOIN members m ON m.id = p.member
+             WHERE p.token_hash = ?1 AND m.revoked IS NULL",
+            [sha256(token.as_bytes()).to_vec()],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    };
+    match found {
+        Some(ics) => (
+            [
+                (
+                    axum::http::header::CONTENT_TYPE,
+                    "text/calendar; charset=utf-8",
+                ),
+                (axum::http::header::CACHE_CONTROL, "private, max-age=900"),
+            ],
+            ics,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
 
 async fn profile(
     State(app): State<Arc<App>>,
