@@ -326,6 +326,9 @@ pub struct Policy {
     pub fill_fields: bool,
     pub type_keys: bool,
     pub read_addresses: bool,
+    /// D-177: an item of the organization copied by a member goes away from the clipboard just
+    /// after its first paste.
+    pub clear_after_paste: bool,
     /// What the organization asks before its spaces show (D-79, D-98). It rules access to the
     /// organization only: how a member opens Cleis and their own vault stays theirs.
     #[serde(alias = "pin")]
@@ -458,6 +461,7 @@ impl Default for Policy {
             fill_fields: true,
             type_keys: true,
             read_addresses: true,
+            clear_after_paste: false,
             access: AccessRule::default(),
         }
     }
