@@ -55,8 +55,9 @@ pub struct App {
     pub cert: [u8; 32],
     pub dir: PathBuf,
     failures: Mutex<HashMap<IpAddr, Vec<Instant>>>,
-    /// `cleis-server.toml`, read at start.
-    pub config: config::Config,
+    /// `cleis-server.toml`, read at start; its sending sections (`[smtp]`, `[sms]`, `[[oidc]]`)
+    /// can be changed from the app while it runs (mockup 57, D-187): read it by `config()`.
+    pub settings: std::sync::RwLock<config::Config>,
     /// Identity providers' keys (D-64).
     pub keys: oidc::KeyCache,
     /// Codes kept instead of sent (`capture_codes`, tests).
@@ -290,7 +291,9 @@ impl App {
             cert,
             dir: dir.to_owned(),
             failures: Mutex::new(HashMap::new()),
-            config: config::Config::load(dir).map_err(ServerError::Setup)?,
+            settings: std::sync::RwLock::new(
+                config::Config::load(dir).map_err(ServerError::Setup)?,
+            ),
             keys: oidc::KeyCache::default(),
             outbox: Mutex::new(None),
         }))
@@ -536,8 +539,58 @@ impl App {
             });
             return Ok(());
         }
-        let cfg = self.config.smtp.as_ref().ok_or("e-mail is not set up")?;
-        delivery::send_invite(cfg, to, invite)
+        let cfg = self.config().smtp.ok_or("e-mail is not set up")?;
+        delivery::send_invite(&cfg, to, invite)
+    }
+
+    /// A test e-mail or SMS with the settings saved (blocking). A test server keeps it in its
+    /// outbox, as codes.
+    pub fn send_test(&self, method: cleis_core::org::Method, to: &str) -> Result<(), String> {
+        use cleis_core::org::Method;
+        let to_kind = if method == Method::Email {
+            delivery::To::Email(to.to_owned())
+        } else {
+            delivery::To::Phone(to.to_owned())
+        };
+        if let Ok(mut o) = self.outbox.lock()
+            && let Some(v) = o.as_mut()
+        {
+            v.push(delivery::Sent {
+                to: to_kind,
+                code: "test".into(),
+            });
+            return Ok(());
+        }
+        let cfg = self.config();
+        let org = self.org_name();
+        match method {
+            Method::Email => {
+                delivery::send_test_email(&cfg.smtp.ok_or("e-mail is not set up")?, &org, to)
+            }
+            _ => delivery::send_sms_text(
+                &cfg.sms.ok_or("SMS is not set up")?,
+                to,
+                &format!("Cleis: SMS works for {org}."),
+            ),
+        }
+    }
+
+    /// The configuration as it is now (a copy).
+    pub fn config(&self) -> config::Config {
+        self.settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Changes the sending sections, writes `cleis-server.toml` again and applies them at once.
+    pub fn set_sending(&self, f: impl FnOnce(&mut config::Config)) -> Result<(), String> {
+        let mut c = self.settings.write().unwrap_or_else(|e| e.into_inner());
+        let mut next = c.clone();
+        f(&mut next);
+        next.save(&self.dir).map_err(|e| e.to_string())?;
+        *c = next;
+        Ok(())
     }
 
     /// The organization's name.
@@ -553,7 +606,7 @@ impl App {
     }
 
     pub fn emails_invites(&self) -> bool {
-        self.config.smtp.is_some() || self.outbox.lock().is_ok_and(|o| o.is_some())
+        self.config().smtp.is_some() || self.outbox.lock().is_ok_and(|o| o.is_some())
     }
 
     /// Sends a code by e-mail or SMS (blocking: call from a blocking task).
@@ -577,24 +630,19 @@ impl App {
         match to {
             delivery::To::Email(e) => {
                 let cfg = self
-                    .config
+                    .config()
                     .smtp
-                    .as_ref()
                     .ok_or("e-mail is not set up on the server")?;
                 let m = delivery::CodeMail {
                     org,
                     code: code.to_owned(),
                     from,
                 };
-                delivery::send_email(cfg, &m, e)
+                delivery::send_email(&cfg, &m, e)
             }
             delivery::To::Phone(p) => {
-                let cfg = self
-                    .config
-                    .sms
-                    .as_ref()
-                    .ok_or("SMS is not set up on the server")?;
-                delivery::send_sms(cfg, &org, p, code)
+                let cfg = self.config().sms.ok_or("SMS is not set up on the server")?;
+                delivery::send_sms(&cfg, &org, p, code)
             }
         }
     }

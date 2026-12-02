@@ -1687,3 +1687,91 @@ fn organization_moves() {
         Some("nas.example-studio.com:8443")
     );
 }
+
+/// Scenario (mockup 57, D-187): a Super Admin sets e-mail, SMS and Google sign-in from the app;
+/// the server keeps them in its file, applies them at once, never sends a secret back, keeps
+/// a secret left out, and sends a test.
+#[test]
+fn sending_set_from_the_app() {
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let app = App::open(&dir).unwrap();
+    app.capture_codes();
+    let srv = Server::start_app(app.clone(), dir);
+    let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let post = |c: &mut cleis_net::Client, path: &str, body: serde_json::Value| {
+        let r = c
+            .send("POST", path, Some(body.to_string().as_bytes()))
+            .unwrap();
+        let v = serde_json::from_slice::<serde_json::Value>(&r.body)
+            .unwrap_or_else(|_| panic!("{} {}", r.status, String::from_utf8_lossy(&r.body)));
+        (r.status, v)
+    };
+    let smtp = serde_json::json!({"section": "smtp", "smtp": {
+        "host": "smtp.example-studio.com", "port": 465, "security": "tls",
+        "username": "cleis@example-studio.com", "password": "s3cret-pass",
+        "from": "Cleis <cleis@example-studio.com>"}});
+    let (st, v) = post(&mut lea.client, "/v1/sending", smtp);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["smtp"]["host"], "smtp.example-studio.com");
+    assert_eq!(
+        v["smtp"]["password"], "",
+        "a password is kept, not sent back"
+    );
+    assert!(!v.to_string().contains("s3cret"));
+    // Written in the file, applied at once: e-mail is now a sign-in method.
+    let file = std::fs::read_to_string(app.dir.join("cleis-server.toml")).unwrap();
+    assert!(file.contains("s3cret-pass") && file.starts_with("# Cleis server"));
+    assert!(app.config().methods().contains(&Method::Email));
+    // Saved again without a password: the one kept stays.
+    let again = serde_json::json!({"section": "smtp", "smtp": {
+        "host": "smtp.example-studio.com", "port": 587, "security": "starttls",
+        "username": "cleis@example-studio.com", "password": null,
+        "from": "Cleis <cleis@example-studio.com>"}});
+    let (st, _) = post(&mut lea.client, "/v1/sending", again);
+    assert_eq!(st, 200);
+    let smtp = app.config().smtp.unwrap();
+    assert_eq!((smtp.port, smtp.password.as_str()), (587, "s3cret-pass"));
+    // SMS: header values hidden when read back, kept when left hidden.
+    let sms = serde_json::json!({"section": "sms", "sms": {
+        "url": "https://sms.example-gateway.com/send", "method": "post",
+        "headers": ["Authorization: Bearer tok-123"], "body": "{text}"}});
+    let (_, v) = post(&mut lea.client, "/v1/sending", sms);
+    assert_eq!(v["sms"]["headers"][0], format!("Authorization: {HIDDEN}"));
+    let sms = serde_json::json!({"section": "sms", "sms": {
+        "url": "https://sms.example-gateway.com/send", "method": "POST",
+        "headers": [format!("Authorization: {HIDDEN}")], "body": "{text} ({to})"}});
+    post(&mut lea.client, "/v1/sending", sms);
+    assert_eq!(
+        app.config().sms.unwrap().headers,
+        vec!["Authorization: Bearer tok-123".to_owned()]
+    );
+    // Google sign-in.
+    let g = serde_json::json!({"section": "google", "oidc": {"name": "google",
+        "issuer": "https://accounts.google.com", "client_id": "123.apps.googleusercontent.com",
+        "client_secret": "GOCSPX-x", "domains": ["@Example-Studio.com"]}});
+    let (st, v) = post(&mut lea.client, "/v1/sending", g);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["oidc"][0]["domains"][0], "example-studio.com");
+    assert!(app.config().methods().contains(&Method::Google));
+    // A test goes to Lea's address.
+    let (st, _) = post(
+        &mut lea.client,
+        "/v1/sending/test",
+        serde_json::json!({"method": "email"}),
+    );
+    assert_eq!(st, 200);
+    assert!(app.sent_codes().iter().any(|c| c.code == "test"));
+    // Turned off.
+    let (_, v) = post(
+        &mut lea.client,
+        "/v1/sending",
+        serde_json::json!({"section": "sms"}),
+    );
+    assert!(v["sms"].is_null());
+    // Kept when the server starts again.
+    let dir = srv.stop();
+    let app = App::open(&dir).unwrap();
+    assert!(app.config().smtp.is_some() && app.config().sms.is_none());
+}

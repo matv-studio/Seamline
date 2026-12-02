@@ -160,6 +160,27 @@ pub fn send_invite(cfg: &Smtp, to: &str, i: &Invite) -> Result<(), String> {
     send_mail(cfg, to, &i.title(), invite_text(i), Some(invite_html(i)))
 }
 
+/// The test sent from Settings › Server (D-187).
+pub fn send_test_email(cfg: &Smtp, org: &str, to: &str) -> Result<(), String> {
+    let body = format!(
+        "This is a test from the {org} Cleis server: e-mail works. Invitations and sign-in codes will arrive like this one."
+    );
+    let html = frame(
+        org,
+        &format!(
+            r#"<tr><td style="padding:24px;font-size:14px;color:{INK};line-height:1.55">This is a test from the <b>{}</b> Cleis server: e-mail works.<br><span style="color:{MUTED}">Invitations and sign-in codes will arrive like this one.</span></td></tr>"#,
+            esc(org)
+        ),
+    );
+    send_mail(
+        cfg,
+        to,
+        &format!("Cleis e-mail works for {org}"),
+        body,
+        Some(html),
+    )
+}
+
 const RELEASES: &str = "github.com/matv-studio/Cleis/releases";
 const INK: &str = "#1a1a1a";
 const MUTED: &str = "#5c5c5c";
@@ -265,8 +286,11 @@ fn send_mail(
 /// Replaces `{to}`, `{code}` and `{text}`: percent-encoded in the URL; in the body, JSON-escaped
 /// when it is JSON, percent-encoded when it is a form, as is otherwise.
 pub fn sms_request(cfg: &Sms, org: &str, to: &str, code: &str) -> (String, String) {
-    let text = text(org, code);
-    let vars = [("{to}", to), ("{code}", code), ("{text}", text.as_str())];
+    sms_request_text(cfg, to, code, &text(org, code))
+}
+
+fn sms_request_text(cfg: &Sms, to: &str, code: &str, text: &str) -> (String, String) {
+    let vars = [("{to}", to), ("{code}", code), ("{text}", text)];
     let mut url = cfg.url.clone();
     for (k, v) in vars {
         url = url.replace(k, &pct(v));
@@ -293,6 +317,16 @@ pub fn sms_request(cfg: &Sms, org: &str, to: &str, code: &str) -> (String, Strin
 
 pub fn send_sms(cfg: &Sms, org: &str, to: &str, code: &str) -> Result<(), String> {
     let (url, body) = sms_request(cfg, org, to, code);
+    send_sms_request(cfg, url, body)
+}
+
+/// A message of its own (the test from Settings › Server, D-187).
+pub fn send_sms_text(cfg: &Sms, to: &str, text: &str) -> Result<(), String> {
+    let (url, body) = sms_request_text(cfg, to, "", text);
+    send_sms_request(cfg, url, body)
+}
+
+fn send_sms_request(cfg: &Sms, url: String, body: String) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("the SMS gateway must be reached by HTTPS".into());
     }

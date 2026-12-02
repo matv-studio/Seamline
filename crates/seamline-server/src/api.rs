@@ -70,6 +70,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/versions", post(versions))
         .route("/v1/recovery", post(recovery))
         .route("/v1/rotate", post(rotate))
+        .route("/v1/sending", get(sending).post(set_sending))
+        .route("/v1/sending/test", post(test_sending))
         .route("/v1/backup", get(backup))
         .route(
             "/v1/restore",
@@ -565,7 +567,7 @@ async fn hello(State(app): State<Arc<App>>) -> Json<Hello> {
         // Those a member may set up now: carried out by this server and allowed by the policy.
         methods: {
             let policy = db::policy(&conn);
-            app.config
+            app.config()
                 .methods()
                 .into_iter()
                 .filter(|m| policy.methods.contains(m))
@@ -577,7 +579,7 @@ async fn hello(State(app): State<Arc<App>>) -> Json<Hello> {
 
 /// Identity providers the apps may sign in with.
 fn providers(app: &App) -> Vec<Provider> {
-    app.config
+    app.config()
         .oidc
         .iter()
         .filter_map(|p| {
@@ -1126,7 +1128,7 @@ async fn check_identity(
     token: String,
 ) -> Result<crate::oidc::Claims, ApiErr> {
     let provider =
-        app.config.provider(method).cloned().ok_or_else(|| {
+        app.config().provider(method).cloned().ok_or_else(|| {
             ApiErr::bad(&format!("{} is not set up on the server.", method.label()))
         })?;
     let a = app.clone();
@@ -1152,7 +1154,7 @@ async fn check_identity(
 }
 
 fn method_allowed(app: &App, conn: &Connection, method: Method) -> Result<(), ApiErr> {
-    if !app.config.methods().contains(&method) {
+    if !app.config().methods().contains(&method) {
         return Err(ApiErr::bad(&format!(
             "{} is not set up on the server.",
             method.label()
@@ -1534,7 +1536,7 @@ async fn delete_org(
     db::meta_set(&conn, "org_name", name.as_bytes())?;
     // A copy of the server file, kept by the server's own backups, goes too.
     if crate::local::replaying().is_none()
-        && let Some(dir) = app.config.backups_dir(&app.dir)
+        && let Some(dir) = app.config().backups_dir(&app.dir)
     {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1808,7 +1810,7 @@ async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<cleis_core::o
             None
         },
         events,
-        methods: app.config.methods(),
+        methods: app.config().methods(),
         providers: providers(&app),
         pin_set: db::meta_get(&conn, "pin")?.is_some(),
         access_secret: if crate::local::replaying().is_some() {
@@ -2320,6 +2322,214 @@ async fn rotate(State(app): State<Arc<App>>, caller: Caller) -> Res<OrgInfo> {
     e.note = "Server key".into();
     app.record(&conn, e)?;
     Ok(Json(org_info(&conn, &app.cert)?))
+}
+
+// ---------- Sending: e-mail, SMS, identity providers (mockup 57, D-187) ----------
+
+/// What the server sends with, without its secrets.
+fn sending_view(c: &crate::config::Config) -> Sending {
+    Sending {
+        smtp: c.smtp.as_ref().map(|m| SmtpSetting {
+            host: m.host.clone(),
+            port: m.port,
+            security: m.security.clone(),
+            username: m.username.clone(),
+            password: (!m.password.is_empty()).then(String::new),
+            from: m.from.clone(),
+        }),
+        sms: c.sms.as_ref().map(|m| SmsSetting {
+            url: m.url.clone(),
+            method: m.method.clone(),
+            headers: m
+                .headers
+                .iter()
+                .map(|h| match h.split_once(':') {
+                    Some((k, _)) => format!("{}: {HIDDEN}", k.trim()),
+                    None => h.clone(),
+                })
+                .collect(),
+            body: m.body.clone(),
+        }),
+        oidc: c
+            .oidc
+            .iter()
+            .map(|p| OidcSetting {
+                name: p.name.clone(),
+                issuer: p.issuer.clone(),
+                client_id: p.client_id.clone(),
+                client_secret: (!p.client_secret.is_empty()).then(String::new),
+                domains: p.domains.clone(),
+            })
+            .collect(),
+    }
+}
+
+async fn sending(State(app): State<Arc<App>>, caller: Caller) -> Res<Sending> {
+    caller.can(Perm::Rules)?;
+    Ok(Json(sending_view(&app.config())))
+}
+
+async fn set_sending(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<SetSending>,
+) -> Res<Sending> {
+    caller.can(Perm::Rules)?;
+    if crate::local::replaying().is_some() {
+        return Err(ApiErr::bad("A shared folder sends nothing."));
+    }
+    let section = req.section.as_str();
+    match section {
+        "smtp" => {
+            if let Some(m) = &req.smtp {
+                if m.host.trim().is_empty() || !m.from.contains('@') || m.port == 0 {
+                    return Err(ApiErr::bad("Enter the server, its port and the sender."));
+                }
+                if !matches!(m.security.as_str(), "tls" | "starttls" | "none") {
+                    return Err(ApiErr::bad("Unknown security."));
+                }
+            }
+        }
+        "sms" => {
+            if let Some(m) = &req.sms
+                && !m.url.starts_with("https://")
+            {
+                return Err(ApiErr::bad("The SMS gateway must be reached by HTTPS."));
+            }
+        }
+        "google" | "microsoft" => {
+            if let Some(p) = &req.oidc
+                && (!p.issuer.starts_with("https://") || p.client_id.trim().is_empty())
+            {
+                return Err(ApiErr::bad(
+                    "Enter the issuer (https://…) and the client id.",
+                ));
+            }
+        }
+        _ => return Err(ApiErr::bad("Unknown section.")),
+    }
+    app.set_sending(|c| match section {
+        "smtp" => {
+            let old = c.smtp.take();
+            c.smtp = req.smtp.map(|m| crate::config::Smtp {
+                host: m.host.trim().to_owned(),
+                port: m.port,
+                security: m.security,
+                username: m.username.trim().to_owned(),
+                password: m
+                    .password
+                    .filter(|p| !p.is_empty())
+                    .or_else(|| old.map(|o| o.password))
+                    .unwrap_or_default(),
+                from: m.from.trim().to_owned(),
+            });
+        }
+        "sms" => {
+            let old = c.sms.take();
+            c.sms = req.sms.map(|m| {
+                let kept = |name: &str| {
+                    old.as_ref().and_then(|o| {
+                        o.headers.iter().find(|h| {
+                            h.split_once(':')
+                                .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+                        })
+                    })
+                };
+                crate::config::Sms {
+                    url: m.url.trim().to_owned(),
+                    method: if m.method.trim().is_empty() {
+                        "POST".into()
+                    } else {
+                        m.method.trim().to_ascii_uppercase()
+                    },
+                    headers: m
+                        .headers
+                        .iter()
+                        .filter(|h| !h.trim().is_empty())
+                        .filter_map(|h| match h.split_once(':') {
+                            Some((k, v)) if v.trim() == HIDDEN => kept(k.trim()).cloned(),
+                            _ => Some(h.trim().to_owned()),
+                        })
+                        .collect(),
+                    body: m.body,
+                }
+            });
+        }
+        name => {
+            let old = c
+                .oidc
+                .iter()
+                .position(|p| p.name == name)
+                .map(|i| c.oidc.remove(i));
+            if let Some(p) = req.oidc {
+                c.oidc.push(crate::config::Oidc {
+                    name: name.to_owned(),
+                    issuer: p.issuer.trim().to_owned(),
+                    client_id: p.client_id.trim().to_owned(),
+                    client_secret: p
+                        .client_secret
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| old.as_ref().map(|o| o.client_secret.clone()))
+                        .unwrap_or_default(),
+                    domains: p
+                        .domains
+                        .iter()
+                        .map(|d| d.trim().trim_start_matches('@').to_ascii_lowercase())
+                        .filter(|d| !d.is_empty())
+                        .collect(),
+                    max_token_age: old.map_or(600, |o| o.max_token_age),
+                });
+            }
+        }
+    })
+    .map_err(|e| ApiErr::bad(&e))?;
+    {
+        let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = caller.event(Action::PolicyChanged);
+        e.note = format!("Sending · {section}");
+        app.record(&conn, e)?;
+    }
+    Ok(Json(sending_view(&app.config())))
+}
+
+/// Sends a test to the admin who asks (their e-mail, or the phone typed), with what is saved.
+async fn test_sending(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<TestSending>,
+) -> Res<bool> {
+    caller.can(Perm::Rules)?;
+    let to = match req.method {
+        Method::Email => {
+            let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+            let m = member(&conn, caller.id)?.ok_or_else(|| ApiErr::not_found("member"))?;
+            if !m.email.contains('@') {
+                return Err(ApiErr::bad(
+                    "Add your e-mail address in your profile first.",
+                ));
+            }
+            m.email
+        }
+        Method::Sms => {
+            let phone: String = req
+                .to
+                .chars()
+                .filter(|c| c.is_ascii_digit() || *c == '+')
+                .collect();
+            if phone.chars().filter(char::is_ascii_digit).count() < 8 {
+                return Err(ApiErr::bad("Enter the phone number with its country code."));
+            }
+            phone
+        }
+        _ => return Err(ApiErr::bad("Nothing to test.")),
+    };
+    let a = app.clone();
+    let method = req.method;
+    tokio::task::spawn_blocking(move || a.send_test(method, &to))
+        .await
+        .map_err(|_| ApiErr::bad("test"))?
+        .map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, "delivery", e, None))?;
+    Ok(Json(true))
 }
 
 // ---------- Members, invitations, roles, policy ----------

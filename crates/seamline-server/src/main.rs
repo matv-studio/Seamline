@@ -468,7 +468,7 @@ fn install(data: &Path, print: bool) -> Result<(), ServerError> {
         if print {
             // Audit S-6: from a copy administrators alone can change.
             println!(
-                "mkdir \"%ProgramFiles%\\Cleis Server\"\ncopy \"{}\" \"%ProgramFiles%\\Cleis Server\\cleis-server.exe\"\nsc.exe create CleisServer binPath= \"\\\"%ProgramFiles%\\Cleis Server\\cleis-server.exe\\\" service --data \\\"{}\\\"\" start= auto",
+                "mkdir \"%ProgramFiles%\\Cleis Server\"\ncopy \"{}\" \"%ProgramFiles%\\Cleis Server\\cleis-server.exe\"\nsc.exe create CleisServer binPath= \"\\\"%ProgramFiles%\\Cleis Server\\cleis-server.exe\\\" service --data \\\"{}\\\"\" start= auto\nnetsh advfirewall firewall add rule name=\"Cleis server\" dir=in action=allow program=\"%ProgramFiles%\\Cleis Server\\cleis-server.exe\" enable=yes",
                 exe.display(),
                 data.display()
             );
@@ -642,8 +642,40 @@ mod windows {
         let _ = service
             .set_description("Cleis organization server (encrypted spaces, members, activity log)");
         service.start::<&str>(&[]).map_err(err)?;
+        // Windows blocks connections coming in by default: the program is let in (any port it
+        // listens on), once.
+        remove_firewall_rule();
+        let added = std::process::Command::new("netsh")
+            .args([
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                "name=Cleis server",
+                "dir=in",
+            ])
+            .args(["action=allow", "enable=yes"])
+            .arg(format!("program={}", exe.display()))
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !added {
+            eprintln!("The Windows firewall rule was not added: let cleis-server.exe in by hand.");
+        }
         println!("Installed: Cleis server starts with Windows (service CleisServer).");
         Ok(())
+    }
+
+    /// Removes the firewall rule `install` adds.
+    fn remove_firewall_rule() {
+        let _ = std::process::Command::new("netsh")
+            .args([
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                "name=Cleis server",
+            ])
+            .output();
     }
 
     pub fn uninstall() -> Result<(), ServerError> {
@@ -657,6 +689,7 @@ mod windows {
             .map_err(err)?;
         let _ = service.stop();
         service.delete().map_err(err)?;
+        remove_firewall_rule();
         if let Some(base) = std::env::var_os("ProgramFiles") {
             let _ = std::fs::remove_dir_all(std::path::PathBuf::from(base).join("Cleis Server"));
         }

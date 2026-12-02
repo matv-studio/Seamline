@@ -183,6 +183,29 @@ impl Config {
         std::fs::write(Self::path(data), text)
     }
 
+    /// Writes the configuration again (sending settings changed from the app, D-187), keeping
+    /// the file's notes at its head.
+    pub fn save(&self, data: &Path) -> std::io::Result<()> {
+        let path = Self::path(data);
+        let head: String = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .take_while(|l| l.starts_with('#') || l.trim().is_empty())
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let head = if head.trim().is_empty() {
+            "# Cleis server configuration (D-63). E-mail, SMS and Google / Microsoft sign-in can\n\
+             # also be set from Cleis (Settings › Server).\n\n"
+                .to_owned()
+        } else {
+            head
+        };
+        let body = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension("toml.new");
+        std::fs::write(&tmp, format!("{head}{body}"))?;
+        std::fs::rename(&tmp, &path)
+    }
+
     pub fn backups_dir(&self, data: &Path) -> Option<PathBuf> {
         if self.backups.dir.trim().is_empty() || self.backups.every_hours == 0 {
             return None;

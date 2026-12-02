@@ -1033,6 +1033,78 @@ pub struct Hello {
     pub providers: Vec<Provider>,
 }
 
+/// What the server sends with, as an admin sees it (mockup 57, D-187): secrets are never sent
+/// back, only whether one is set.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sending {
+    pub smtp: Option<SmtpSetting>,
+    pub sms: Option<SmsSetting>,
+    #[serde(default)]
+    pub oidc: Vec<OidcSetting>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SmtpSetting {
+    pub host: String,
+    pub port: u16,
+    /// `tls`, `starttls` or `none`.
+    pub security: String,
+    pub username: String,
+    /// Sent to the server: the new password, or `None` to keep the one it has. Read back:
+    /// `Some("")` when one is kept, `None` otherwise.
+    #[serde(default)]
+    pub password: Option<String>,
+    pub from: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SmsSetting {
+    pub url: String,
+    pub method: String,
+    /// `Name: value`. Read back, values are hidden (`Name: ••••`); a value left so keeps the
+    /// one the server has.
+    #[serde(default)]
+    pub headers: Vec<String>,
+    #[serde(default)]
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OidcSetting {
+    /// `google` or `microsoft`.
+    pub name: String,
+    pub issuer: String,
+    pub client_id: String,
+    /// As `SmtpSetting::password`.
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub domains: Vec<String>,
+}
+
+/// A header value hidden when read back.
+pub const HIDDEN: &str = "••••";
+
+/// One section changed: `smtp`, `sms`, `google` or `microsoft`; `None` turns it off.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SetSending {
+    pub section: String,
+    #[serde(default)]
+    pub smtp: Option<SmtpSetting>,
+    #[serde(default)]
+    pub sms: Option<SmsSetting>,
+    #[serde(default)]
+    pub oidc: Option<OidcSetting>,
+}
+
+/// A test sent to the admin who asks: `Email` to their address, `Sms` to the phone given.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TestSending {
+    pub method: Method,
+    #[serde(default)]
+    pub to: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Changes {
     pub rows: Vec<Row>,
