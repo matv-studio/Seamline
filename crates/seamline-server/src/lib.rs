@@ -61,6 +61,8 @@ pub struct App {
     pub keys: oidc::KeyCache,
     /// Codes kept instead of sent (`capture_codes`, tests).
     pub outbox: Mutex<Option<Vec<delivery::Sent>>>,
+    /// D-181: the organization moved there (`host:port`); this place only says so.
+    pub moved: Mutex<Option<String>>,
 }
 
 /// Address of the peer, set on each request.
@@ -156,6 +158,9 @@ impl From<rusqlite::Error> for ApiErr {
         )
     }
 }
+
+/// D-181: where the organization went (`meta`), set by `/v1/move-out`.
+pub const MOVED_TO: &str = "moved_to";
 
 impl IntoResponse for ApiErr {
     fn into_response(self) -> Response {
@@ -277,7 +282,9 @@ impl App {
             &db::meta_get(&conn, "cert")?
                 .ok_or_else(|| ServerError::Setup("no certificate".into()))?,
         );
+        let moved = db::meta_get(&conn, MOVED_TO)?.and_then(|b| String::from_utf8(b).ok());
         Ok(Arc::new(App {
+            moved: Mutex::new(moved),
             db: Mutex::new(conn),
             log: Mutex::new(log),
             cert,

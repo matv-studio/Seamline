@@ -322,6 +322,11 @@ fn restore(data: &Path, file: &Path) -> Result<(), ServerError> {
     }
     std::fs::create_dir_all(data)?;
     std::fs::copy(file, &path)?;
+    // D-181: a copy taken to move the organization answers here, not "moved" again.
+    {
+        let conn = rusqlite::Connection::open(&path)?;
+        db::meta_del(&conn, cleis_server::MOVED_TO)?;
+    }
     println!("Restored. Start the server again.");
     Ok(())
 }

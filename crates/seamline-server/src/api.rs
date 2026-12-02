@@ -24,6 +24,8 @@ pub fn router(app: Arc<App>) -> Router {
     let small = || DefaultBodyLimit::max(OPEN_LIMIT);
     Router::new()
         .route("/v1/hello", get(hello))
+        .route("/v1/moved", get(moved))
+        .route("/v1/move-out", post(move_out).layer(small()))
         .route("/v1/health", get(health))
         .route("/v1/invite-info", post(invite_info).layer(small()))
         .route("/v1/join", post(join).layer(small()))
@@ -74,7 +76,70 @@ pub fn router(app: Arc<App>) -> Router {
             post(restore).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
         )
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            moved_guard,
+        ))
         .with_state(app)
+}
+
+// ---------- Move (D-181) ----------
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+pub struct Moved {
+    /// `host:port` of the new place, or nothing.
+    pub to: Option<String>,
+}
+
+/// Where the organization lives now (asked by an app this place turned away).
+async fn moved(State(app): State<Arc<App>>) -> Json<Moved> {
+    Json(Moved {
+        to: app.moved.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+    })
+}
+
+/// The Super Admin moves the organization (its copy already answers at `to`): from now on this
+/// place only says where it went.
+async fn move_out(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<Moved>,
+) -> Res<Moved> {
+    if !caller.role.is_super() {
+        return Err(ApiErr::forbidden(
+            "Only a Super Admin moves the organization.",
+        ));
+    }
+    let to = req
+        .to
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty());
+    let Some(to) = to else {
+        return Err(ApiErr::bad("Where to?"));
+    };
+    {
+        let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::meta_set(&conn, crate::MOVED_TO, to.as_bytes())?;
+    }
+    *app.moved.lock().unwrap_or_else(|e| e.into_inner()) = Some(to.clone());
+    Ok(Json(Moved { to: Some(to) }))
+}
+
+/// Once moved, every request but `/v1/hello` and `/v1/moved` is turned away (410, `moved`, the
+/// new address as its message): nothing is written here any more.
+async fn moved_guard(
+    State(app): State<Arc<App>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let to = app.moved.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match to {
+        Some(to) if !matches!(req.uri().path(), "/v1/hello" | "/v1/moved") => {
+            ApiErr(StatusCode::GONE, "moved", to, None).into_response()
+        }
+        _ => next.run(req).await,
+    }
 }
 
 // ---------- Members ----------

@@ -1650,3 +1650,40 @@ fn published_calendar() {
     assert_eq!(r.status, 404);
     srv.stop();
 }
+
+/// D-181: moved, a place only says where the organization went.
+#[test]
+fn organization_moves() {
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let app = App::open(&dir).unwrap();
+    let srv = Server::start_app(app.clone(), dir);
+    let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let before = lea.client.send("GET", "/v1/moved", None).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&before.body).unwrap();
+    assert!(v["to"].is_null());
+    let r = lea
+        .client
+        .send(
+            "POST",
+            "/v1/move-out",
+            Some(br#"{"to":"nas.example-studio.com:8443"}"#),
+        )
+        .unwrap();
+    assert_eq!(r.status, 200);
+    let e = lea.client.send("GET", "/v1/state", None).unwrap();
+    assert_eq!(e.status, 410);
+    let v: serde_json::Value = serde_json::from_slice(&e.body).unwrap();
+    assert_eq!(v["error"], "moved");
+    let after = lea.client.send("GET", "/v1/moved", None).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&after.body).unwrap();
+    assert_eq!(v["to"], "nas.example-studio.com:8443");
+    // Kept when the server starts again.
+    let dir = srv.stop();
+    let app = App::open(&dir).unwrap();
+    assert_eq!(
+        app.moved.lock().unwrap().as_deref(),
+        Some("nas.example-studio.com:8443")
+    );
+}
