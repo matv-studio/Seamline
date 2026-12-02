@@ -526,28 +526,30 @@ impl App {
 
     /// Sends an invitation by e-mail when `[smtp]` is set up (blocking; audit L-17). A test
     /// server keeps it in its outbox, as codes.
-    pub fn deliver_invite(&self, to: &str, address: &str, code: &str) -> Result<(), String> {
+    pub fn deliver_invite(&self, to: &str, invite: &delivery::Invite) -> Result<(), String> {
         if let Ok(mut o) = self.outbox.lock()
             && let Some(v) = o.as_mut()
         {
             v.push(delivery::Sent {
                 to: delivery::To::Email(to.to_owned()),
-                code: code.to_owned(),
+                code: invite.code.clone(),
             });
             return Ok(());
         }
         let cfg = self.config.smtp.as_ref().ok_or("e-mail is not set up")?;
-        let org = {
-            let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            String::from_utf8(
-                db::meta_get(&conn, "org_name")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-            )
-            .unwrap_or_default()
-        };
-        delivery::send_invite(cfg, &org, to, address, code)
+        delivery::send_invite(cfg, to, invite)
+    }
+
+    /// The organization's name.
+    pub fn org_name(&self) -> String {
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8(
+            db::meta_get(&conn, "org_name")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        )
+        .unwrap_or_default()
     }
 
     pub fn emails_invites(&self) -> bool {
@@ -555,7 +557,13 @@ impl App {
     }
 
     /// Sends a code by e-mail or SMS (blocking: call from a blocking task).
-    pub fn deliver(&self, to: &delivery::To, code: &str) -> Result<(), String> {
+    /// `from`: the address that asked for the code (said in the e-mail, mockup 56e).
+    pub fn deliver(
+        &self,
+        to: &delivery::To,
+        code: &str,
+        from: Option<String>,
+    ) -> Result<(), String> {
         if let Ok(mut o) = self.outbox.lock()
             && let Some(v) = o.as_mut()
         {
@@ -565,16 +573,7 @@ impl App {
             });
             return Ok(());
         }
-        let org = {
-            let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            String::from_utf8(
-                db::meta_get(&conn, "org_name")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-            )
-            .unwrap_or_default()
-        };
+        let org = self.org_name();
         match to {
             delivery::To::Email(e) => {
                 let cfg = self
@@ -582,7 +581,12 @@ impl App {
                     .smtp
                     .as_ref()
                     .ok_or("e-mail is not set up on the server")?;
-                delivery::send_email(cfg, &org, e, code)
+                let m = delivery::CodeMail {
+                    org,
+                    code: code.to_owned(),
+                    from,
+                };
+                delivery::send_email(cfg, &m, e)
             }
             delivery::To::Phone(p) => {
                 let cfg = self

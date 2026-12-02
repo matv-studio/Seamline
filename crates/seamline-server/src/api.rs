@@ -856,7 +856,7 @@ async fn session(
         Next::Send(to, code) => {
             let shown = crate::delivery::masked(&to);
             if let Some(code) = code {
-                send(&app, to, code).await?;
+                send(&app, to, code, Some(&peer)).await?;
             }
             return Err(ApiErr::unauthorized(
                 "code_sent",
@@ -1102,9 +1102,15 @@ fn take_code(
 }
 
 /// Sends a code off the request thread.
-async fn send(app: &Arc<App>, to: crate::delivery::To, code: String) -> Result<(), ApiErr> {
+async fn send(
+    app: &Arc<App>,
+    to: crate::delivery::To,
+    code: String,
+    from: Option<&Peer>,
+) -> Result<(), ApiErr> {
     let a = app.clone();
-    tokio::task::spawn_blocking(move || a.deliver(&to, &code))
+    let from = from.map(|p| p.0.ip().to_string());
+    tokio::task::spawn_blocking(move || a.deliver(&to, &code, from))
         .await
         .map_err(|_| ApiErr::bad("delivery"))?
         .map_err(|e| {
@@ -1227,7 +1233,7 @@ async fn code_setup(
         (to, fresh)
     };
     if let Some(code) = fresh {
-        send(&app, to.clone(), code).await?;
+        send(&app, to.clone(), code, None).await?;
     }
     Ok(Json(CodeSetup {
         secret: String::new(),
@@ -2584,23 +2590,62 @@ async fn invite(
             emailed: false,
         }));
     }
-    let emailed = mail_invite(&app, email, &req.address, &code).await;
+    let emailed = mail_invite(&app, &caller, id, &req.address, &code).await;
     Ok(Json(InviteReply { id, code, emailed }))
 }
 
 /// Audit L-17: the invitation goes by e-mail when the server can send one and knows how members
 /// reach it; otherwise the admin passes the code on.
-async fn mail_invite(app: &Arc<App>, to: &str, address: &str, code: &str) -> bool {
+async fn mail_invite(
+    app: &Arc<App>,
+    caller: &Caller,
+    id: uuid::Uuid,
+    address: &str,
+    code: &str,
+) -> bool {
     if address.trim().is_empty() || !app.emails_invites() {
         return false;
     }
-    let (app, to, address, code) = (
-        app.clone(),
-        to.to_owned(),
-        address.trim().to_owned(),
-        code.to_owned(),
-    );
-    tokio::task::spawn_blocking(move || app.deliver_invite(&to, &address, &code))
+    // Mockup 56d: who invites, as what, to how many spaces, until when.
+    let read = {
+        let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+        let row = conn.query_row(
+            "SELECT email, role, spaces, expires FROM invites WHERE id = ?1",
+            [id.to_string()],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        );
+        row.ok().map(|(email, role, spaces, expires)| {
+            let role = db::roles(&conn)
+                .into_iter()
+                .find(|r| r.id == role)
+                .map_or(role, |r| r.name);
+            let spaces =
+                serde_json::from_str::<Vec<serde_json::Value>>(&spaces).map_or(0, |v| v.len());
+            let by = member(&conn, caller.id).ok().flatten().map(|m| m.name);
+            (email, role, spaces, expires, by)
+        })
+    };
+    let Some((to, role, spaces, expires, by)) = read else {
+        return false;
+    };
+    let invite = crate::delivery::Invite {
+        org: app.org_name(),
+        address: address.trim().to_owned(),
+        code: code.to_owned(),
+        by,
+        role,
+        spaces,
+        expires,
+    };
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || app.deliver_invite(&to, &invite))
         .await
         .is_ok_and(|r| r.is_ok())
 }
@@ -2624,7 +2669,7 @@ async fn renew_invite(
 ) -> Res<InviteReply> {
     caller.can(Perm::Manage)?;
     let token: [u8; 10] = random_bytes().map_err(|_| ApiErr::bad("random"))?;
-    let email: String = {
+    {
         let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
         guard_invite(&conn, &caller, &req.id.to_string())?;
         let t = now();
@@ -2648,12 +2693,7 @@ async fn renew_invite(
         {
             return Err(ApiErr::not_found("No such invitation."));
         }
-        conn.query_row(
-            "SELECT email FROM invites WHERE id = ?1",
-            [req.id.to_string()],
-            |r| r.get(0),
-        )?
-    };
+    }
     if req.secret.is_some() || crate::local::replaying().is_some() {
         return Ok(Json(InviteReply {
             id: req.id,
@@ -2662,7 +2702,7 @@ async fn renew_invite(
         }));
     }
     let code = crate::code_for(token, &app.cert);
-    let emailed = mail_invite(&app, &email, &req.address, &code).await;
+    let emailed = mail_invite(&app, &caller, req.id, &req.address, &code).await;
     Ok(Json(InviteReply {
         id: req.id,
         code,
