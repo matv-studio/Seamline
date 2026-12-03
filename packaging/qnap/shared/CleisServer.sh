@@ -16,6 +16,17 @@ running() {
     [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null
 }
 
+# The data folder is the administrator's alone: another account would read it as empty (03/12/2026:
+# "No organization yet" said to an SSH account that is not admin).
+case "$1" in
+  start|stop|restart)
+    if [ "$(id -u)" != "0" ]; then
+        echo "Run it as admin, or turn Cleis Server on in App Center: $DATA is readable by the administrator only."
+        exit 1
+    fi
+    ;;
+esac
+
 case "$1" in
   start)
     ENABLED=$(/sbin/getcfg $QPKG_NAME Enable -u -d FALSE -f $CONF)
