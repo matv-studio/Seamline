@@ -39,6 +39,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/org/delete", post(delete_org))
         .route("/v1/members/sign-out", post(sign_out_member))
         .route("/v1/state", get(state))
+        .route("/v1/wait", get(wait))
         .route("/v1/pull", post(pull))
         .route("/v1/push", post(push))
         .route("/v1/spaces", post(create_space))
@@ -78,12 +79,85 @@ pub fn router(app: Arc<App>) -> Router {
             post(restore).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
         )
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), changes))
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
             moved_guard,
         ))
         .with_state(app)
 }
+
+// ---------- Live changes (D-192) ----------
+
+/// Requests that read, or only sign in: they wake no one.
+fn reads_only(path: &str) -> bool {
+    matches!(
+        path,
+        "/v1/hello"
+            | "/v1/moved"
+            | "/v1/health"
+            | "/v1/invite-info"
+            | "/v1/challenge"
+            | "/v1/session"
+            | "/v1/access/check"
+            | "/v1/state"
+            | "/v1/wait"
+            | "/v1/pull"
+            | "/v1/log/query"
+            | "/v1/log/verify"
+            | "/v1/me/devices"
+            | "/v1/versions"
+            | "/v1/backup"
+            | "/v1/sending/test"
+    ) || path.starts_with("/cal/")
+}
+
+/// Every write that went through raises `App::changes`: the members' apps waiting on
+/// `/v1/wait` sync at once instead of within 30 s.
+async fn changes(
+    State(app): State<Arc<App>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let write = req.method() == axum::http::Method::POST && !reads_only(req.uri().path());
+    let res = next.run(req).await;
+    if write && res.status().is_success() {
+        app.changes.send_modify(|n| *n += 1);
+    }
+    res
+}
+
+#[derive(serde::Deserialize)]
+struct WaitQuery {
+    #[serde(default)]
+    since: u64,
+    #[serde(default)]
+    run: u64,
+}
+
+/// Answers when a write happened after `since` (of the run `run`), or after 25 s with nothing.
+async fn wait(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    axum::extract::Query(q): axum::extract::Query<WaitQuery>,
+) -> Res<Live> {
+    let _ = &caller;
+    let run = *RUN;
+    let mut rx = app.changes.subscribe();
+    if q.run == run && *rx.borrow_and_update() <= q.since {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(25), rx.changed()).await;
+    }
+    let seq = *rx.borrow();
+    Ok(Json(Live { seq, run }))
+}
+
+/// This server's start, told with each count (a restart counts from 0 again).
+static RUN: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1)
+});
 
 // ---------- Move (D-181) ----------
 

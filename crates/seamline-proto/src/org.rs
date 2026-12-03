@@ -1238,6 +1238,14 @@ pub struct InviteReply {
     pub emailed: bool,
 }
 
+/// `/v1/wait` (D-192): the count of writes the server went through, and its start (a restart
+/// counts again from 0). The app syncs as soon as it changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Live {
+    pub seq: u64,
+    pub run: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MemberChange {
     pub member: MemberId,

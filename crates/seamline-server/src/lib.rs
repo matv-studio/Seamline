@@ -64,6 +64,9 @@ pub struct App {
     pub outbox: Mutex<Option<Vec<delivery::Sent>>>,
     /// D-181: the organization moved there (`host:port`); this place only says so.
     pub moved: Mutex<Option<String>>,
+    /// D-192: raised by every write that went through (`api::changes`); `/v1/wait` answers as
+    /// soon as it passes what the app last saw.
+    pub changes: tokio::sync::watch::Sender<u64>,
 }
 
 /// Address of the peer, set on each request.
@@ -286,6 +289,7 @@ impl App {
         let moved = db::meta_get(&conn, MOVED_TO)?.and_then(|b| String::from_utf8(b).ok());
         Ok(Arc::new(App {
             moved: Mutex::new(moved),
+            changes: tokio::sync::watch::channel(0).0,
             db: Mutex::new(conn),
             log: Mutex::new(log),
             cert,

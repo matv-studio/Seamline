@@ -1775,3 +1775,48 @@ fn sending_set_from_the_app() {
     let app = App::open(&dir).unwrap();
     assert!(app.config().smtp.is_some() && app.config().sms.is_none());
 }
+
+/// D-192: `/v1/wait` answers at once when a write passed what the app saw, and when the next
+/// write comes while it waits; a read wakes no one.
+#[test]
+fn waiting_for_changes() {
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let srv = Server::start(dir);
+    let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    // First call (unknown run): the count at once.
+    let first: Live = lea.client.get("/v1/wait?since=0&run=0").unwrap();
+    // A read (the state) does not count.
+    let _ = lea.state();
+    // Waiting from there: a write by the same member, from another thread, wakes it.
+    let waiter = lea.client.clone();
+    let path = format!("/v1/wait?since={}&run={}", first.seq, first.run);
+    let started = std::time::Instant::now();
+    let t = std::thread::spawn(move || waiter.get::<Live>(&path).unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let _: serde_json::Value = lea
+        .client
+        .call(
+            "/v1/me/calendar",
+            &PublishCalendar {
+                token: "abcdefghijklmnopqrstuvwxyz".into(),
+                ics: Some("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n".into()),
+            },
+        )
+        .unwrap();
+    let woke = t.join().unwrap();
+    assert!(woke.seq > first.seq);
+    assert_eq!(woke.run, first.run);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "woken, not timed out"
+    );
+    // Already behind: answers at once.
+    let now: Live = lea
+        .client
+        .get(&format!("/v1/wait?since={}&run={}", first.seq, first.run))
+        .unwrap();
+    assert_eq!(now.seq, woke.seq);
+    srv.stop();
+}

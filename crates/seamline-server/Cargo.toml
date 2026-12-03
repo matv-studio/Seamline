@@ -21,7 +21,7 @@ uuid.workspace = true
 data-encoding.workspace = true
 thiserror.workspace = true
 subtle.workspace = true
-axum = { version = "0.8", default-features = false, features = ["json"] }
+axum = { version = "0.8", default-features = false, features = ["json", "query"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { version = "0.5", features = ["util"] }
