@@ -1228,7 +1228,9 @@ fn session_check(app: &App, peer: &Peer, req: &SessionRequest, t: i64) -> Result
         return Err(ApiErr::unauthorized("unauthorized", "Signature refused."));
     }
     pin_check(&conn, &m, &req.device, req.pin.as_deref(), t)?;
-    let Some(factor) = m.factor else {
+    // A factor by e-mail (retired 03/12/2026, D-195) counts as none: the member sets up
+    // another method when the policy asks for one.
+    let Some(factor) = m.factor.filter(|f| *f != Method::Email) else {
         return Ok(Next::Open(Box::new(m), false));
     };
     let known = match &req.remembered {
@@ -1261,7 +1263,8 @@ fn session_check(app: &App, peer: &Peer, req: &SessionRequest, t: i64) -> Result
             )?;
             Ok(Next::Open(Box::new(m), true))
         }
-        Method::Email | Method::Sms => match &req.code {
+        Method::Email => Ok(Next::Open(Box::new(m), false)),
+        Method::Sms => match &req.code {
             Some(code) => {
                 if take_code(&conn, m.id, "sign_in", code)?.is_none() {
                     throttle(app, peer, true)?;
@@ -1270,10 +1273,7 @@ fn session_check(app: &App, peer: &Peer, req: &SessionRequest, t: i64) -> Result
                 Ok(Next::Open(Box::new(m), true))
             }
             None => {
-                let to = match factor {
-                    Method::Email => crate::delivery::To::Email(m.email.clone()),
-                    _ => crate::delivery::To::Phone(m.factor_target.clone().unwrap_or_default()),
-                };
+                let to = crate::delivery::To::Phone(m.factor_target.clone().unwrap_or_default());
                 let fresh = new_code(&conn, m.id, "sign_in", factor, &to)?;
                 Ok(Next::Send(to, fresh))
             }
@@ -1305,7 +1305,7 @@ fn new_code(
 ) -> Result<Option<String>, ApiErr> {
     let t = now();
     let target = match to {
-        crate::delivery::To::Email(e) | crate::delivery::To::Phone(e) => e.clone(),
+        crate::delivery::To::Phone(e) => e.clone(),
     };
     let recent = conn
         .prepare("SELECT 1 FROM codes WHERE member = ?1 AND purpose = ?2 AND target = ?3 AND sent > ?4 AND expires > ?5")?
@@ -1379,8 +1379,8 @@ async fn send(
     from: Option<&Peer>,
 ) -> Result<(), ApiErr> {
     let a = app.clone();
-    let from = from.map(|p| p.0.ip().to_string());
-    tokio::task::spawn_blocking(move || a.deliver(&to, &code, from))
+    let _ = from;
+    tokio::task::spawn_blocking(move || a.deliver(&to, &code))
         .await
         .map_err(|_| ApiErr::bad("delivery"))?
         .map_err(|e| {
@@ -1480,15 +1480,8 @@ async fn code_setup(
                 done: false,
             }));
         }
-        let m = member(&conn, caller.id)?.ok_or_else(|| ApiErr::not_found("member"))?;
-        let to = if req.method == Method::Email {
-            if !m.email.contains('@') {
-                return Err(ApiErr::bad(
-                    "Add your e-mail address in your profile first.",
-                ));
-            }
-            crate::delivery::To::Email(m.email.clone())
-        } else {
+        member(&conn, caller.id)?.ok_or_else(|| ApiErr::not_found("member"))?;
+        let to = {
             let phone: String = req
                 .target
                 .chars()
@@ -2686,19 +2679,11 @@ async fn rotate(State(app): State<Arc<App>>, caller: Caller) -> Res<OrgInfo> {
     Ok(Json(org_info(&conn, &app.cert)?))
 }
 
-// ---------- Sending: e-mail, SMS, identity providers (mockup 57, D-187) ----------
+// ---------- Sending: SMS, identity providers (mockup 57, D-187; e-mail retired, D-195) ----------
 
 /// What the server sends with, without its secrets.
 fn sending_view(c: &crate::config::Config) -> Sending {
     Sending {
-        smtp: c.smtp.as_ref().map(|m| SmtpSetting {
-            host: m.host.clone(),
-            port: m.port,
-            security: m.security.clone(),
-            username: m.username.clone(),
-            password: (!m.password.is_empty()).then(String::new),
-            from: m.from.clone(),
-        }),
         sms: c.sms.as_ref().map(|m| SmsSetting {
             url: m.url.clone(),
             method: m.method.clone(),
@@ -2742,16 +2727,6 @@ async fn set_sending(
     }
     let section = req.section.as_str();
     match section {
-        "smtp" => {
-            if let Some(m) = &req.smtp {
-                if m.host.trim().is_empty() || !m.from.contains('@') || m.port == 0 {
-                    return Err(ApiErr::bad("Enter the server, its port and the sender."));
-                }
-                if !matches!(m.security.as_str(), "tls" | "starttls" | "none") {
-                    return Err(ApiErr::bad("Unknown security."));
-                }
-            }
-        }
         "sms" => {
             if let Some(m) = &req.sms
                 && !m.url.starts_with("https://")
@@ -2771,21 +2746,6 @@ async fn set_sending(
         _ => return Err(ApiErr::bad("Unknown section.")),
     }
     app.set_sending(|c| match section {
-        "smtp" => {
-            let old = c.smtp.take();
-            c.smtp = req.smtp.map(|m| crate::config::Smtp {
-                host: m.host.trim().to_owned(),
-                port: m.port,
-                security: m.security,
-                username: m.username.trim().to_owned(),
-                password: m
-                    .password
-                    .filter(|p| !p.is_empty())
-                    .or_else(|| old.map(|o| o.password))
-                    .unwrap_or_default(),
-                from: m.from.trim().to_owned(),
-            });
-        }
         "sms" => {
             let old = c.sms.take();
             c.sms = req.sms.map(|m| {
@@ -2854,7 +2814,7 @@ async fn set_sending(
     Ok(Json(sending_view(&app.config())))
 }
 
-/// Sends a test to the admin who asks (their e-mail, or the phone typed), with what is saved.
+/// Sends a test SMS to the phone typed, with what is saved.
 async fn test_sending(
     State(app): State<Arc<App>>,
     caller: Caller,
@@ -2862,16 +2822,6 @@ async fn test_sending(
 ) -> Res<bool> {
     caller.can(Perm::Rules)?;
     let to = match req.method {
-        Method::Email => {
-            let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
-            let m = member(&conn, caller.id)?.ok_or_else(|| ApiErr::not_found("member"))?;
-            if !m.email.contains('@') {
-                return Err(ApiErr::bad(
-                    "Add your e-mail address in your profile first.",
-                ));
-            }
-            m.email
-        }
         Method::Sms => {
             let phone: String = req
                 .to
@@ -2886,8 +2836,7 @@ async fn test_sending(
         _ => return Err(ApiErr::bad("Nothing to test.")),
     };
     let a = app.clone();
-    let method = req.method;
-    tokio::task::spawn_blocking(move || a.send_test(method, &to))
+    tokio::task::spawn_blocking(move || a.send_test(&to))
         .await
         .map_err(|_| ApiErr::bad("test"))?
         .map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, "delivery", e, None))?;
@@ -3202,8 +3151,12 @@ async fn invite(
             emailed: false,
         }));
     }
-    let emailed = mail_invite(&app, &caller, id, &req.address, &code).await;
-    Ok(Json(InviteReply { id, code, emailed }))
+    // E-mail retired (D-195): the admin passes the code on.
+    Ok(Json(InviteReply {
+        id,
+        code,
+        emailed: false,
+    }))
 }
 
 /// An admin's app added a new member to the groups their invitation named (mockup 58a).
@@ -3288,66 +3241,12 @@ async fn device_invite(
         app.record(&conn, e)?;
         made
     };
-    let emailed = mail_invite(&app, &caller, id, &req.address, &code).await;
-    Ok(Json(InviteReply { id, code, emailed }))
-}
-
-/// Audit L-17: the invitation goes by e-mail when the server can send one and knows how members
-/// reach it; otherwise the admin passes the code on.
-async fn mail_invite(
-    app: &Arc<App>,
-    caller: &Caller,
-    id: uuid::Uuid,
-    address: &str,
-    code: &str,
-) -> bool {
-    if address.trim().is_empty() || !app.emails_invites() {
-        return false;
-    }
-    // Mockup 56d: who invites, as what, to how many spaces, until when.
-    let read = {
-        let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
-        let row = conn.query_row(
-            "SELECT email, role, spaces, expires, member IS NOT NULL FROM invites WHERE id = ?1",
-            [id.to_string()],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, bool>(4)?,
-                ))
-            },
-        );
-        row.ok().map(|(email, role, spaces, expires, device)| {
-            let role = db::roles(&conn)
-                .into_iter()
-                .find(|r| r.id == role)
-                .map_or(role, |r| r.name);
-            let spaces =
-                serde_json::from_str::<Vec<serde_json::Value>>(&spaces).map_or(0, |v| v.len());
-            let by = member(&conn, caller.id).ok().flatten().map(|m| m.name);
-            (email, role, spaces, expires, by, device)
-        })
-    };
-    let Some((to, role, spaces, expires, by, device)) = read else {
-        return false;
-    };
-    let invite = crate::delivery::Invite {
-        org: app.org_name(),
-        address: address.trim().to_owned(),
-        code: code.to_owned(),
-        by,
-        role,
-        spaces,
-        expires,
-        device,
-    };
-    let app = app.clone();
-    tokio::task::spawn_blocking(move || app.deliver_invite(&to, &invite))
-        .await
-        .is_ok_and(|r| r.is_ok())
+    // E-mail retired (D-195): the admin passes the code on.
+    Ok(Json(InviteReply {
+        id,
+        code,
+        emailed: false,
+    }))
 }
 
 async fn revoke_invite(
@@ -3410,11 +3309,10 @@ async fn renew_invite(
         }));
     }
     let code = crate::code_for(token, &app.cert);
-    let emailed = mail_invite(&app, &caller, req.id, &req.address, &code).await;
     Ok(Json(InviteReply {
         id: req.id,
         code,
-        emailed,
+        emailed: false,
     }))
 }
 

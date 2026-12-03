@@ -956,8 +956,9 @@ fn token(n: usize) -> String {
         .to_owned()
 }
 
-/// Second steps by e-mail, SMS and an identity provider (D-64), codes kept by the server instead
-/// of being sent, the provider's keys given beforehand.
+/// Second steps by SMS and an identity provider (D-64), codes kept by the server instead of
+/// being sent, the provider's keys given beforehand. E-mail retired (D-195): an `[smtp]` section
+/// left in the file is ignored, nothing is mailed.
 #[test]
 fn second_steps() {
     let dir = tempdir();
@@ -996,10 +997,11 @@ max_token_age = 3_000_000_000
     let mut lea = join(&srv.addr, &code, "Lea Martin", "lea@example-studio.com").unwrap();
     lea.sign_in(None).unwrap();
     let st = lea.state();
-    assert_eq!(st.methods.len(), 4);
+    assert_eq!(st.methods.len(), 3);
+    assert!(!st.methods.contains(&Method::Email));
     assert_eq!(st.providers[0].method, Method::Google);
 
-    // Audit L-17: with [smtp] set up, an invitation goes by e-mail, and again on Resend.
+    // No invitation goes by e-mail any more, nor on Resend (D-195).
     let inv: InviteReply = lea
         .client
         .call(
@@ -1015,7 +1017,7 @@ max_token_age = 3_000_000_000
             },
         )
         .unwrap();
-    assert!(inv.emailed);
+    assert!(!inv.emailed && !inv.code.is_empty());
     let again: InviteReply = lea
         .client
         .call(
@@ -1027,12 +1029,8 @@ max_token_age = 3_000_000_000
             },
         )
         .unwrap();
-    assert!(again.emailed);
-    let sent = app.sent_codes();
-    for c in [&inv.code, &again.code] {
-        assert!(sent.iter().any(|s| s.code == *c
-            && s.to == cleis_server::delivery::To::Email("noa@example-studio.com".into())));
-    }
+    assert!(!again.emailed);
+    assert!(app.sent_codes().is_empty());
 
     // Not allowed by the policy yet.
     let start = |m: Method, target: &str| CodeStart {
@@ -1041,7 +1039,7 @@ max_token_age = 3_000_000_000
     };
     let e = lea
         .client
-        .call::<_, CodeSetup>("/v1/me/code", &start(Method::Email, ""))
+        .call::<_, CodeSetup>("/v1/me/code", &start(Method::Sms, "+33 6 99 00 00 12"))
         .unwrap_err();
     assert_eq!(e.code(), Some("forbidden"));
     let hello: Hello = lea.client.get("/v1/hello").unwrap();
@@ -1050,49 +1048,16 @@ max_token_age = 3_000_000_000
     policy.methods = Method::ALL.into_iter().collect();
     let _: Policy = lea.client.call("/v1/policy", &policy).unwrap();
     let hello: Hello = lea.client.get("/v1/hello").unwrap();
-    assert_eq!(hello.methods.len(), 4);
+    assert_eq!(hello.methods.len(), 3);
     let last = || app.sent_codes().last().cloned().unwrap();
-
-    // E-mail: set up, then each sign-in sends a code (one message a minute at most).
-    let setup: CodeSetup = lea
-        .client
-        .call("/v1/me/code", &start(Method::Email, ""))
-        .unwrap();
-    assert_eq!(setup.sent_to, "l•••@example-studio.com");
-    let sent = last();
-    assert_eq!(
-        sent.to,
-        cleis_server::delivery::To::Email("lea@example-studio.com".into())
-    );
-    let wrong = if sent.code == "000000" {
-        "111111"
-    } else {
-        "000000"
-    };
-    assert_eq!(
+    // E-mail is refused even by a policy that names it.
+    policy.methods.insert(Method::Email);
+    let _: Policy = lea.client.call("/v1/policy", &policy).unwrap();
+    assert!(
         lea.client
-            .call::<_, SessionReply>("/v1/me/code/confirm", &CodeCheck { code: wrong.into() })
-            .unwrap_err()
-            .code(),
-        Some("wrong_code")
+            .call::<_, CodeSetup>("/v1/me/code", &start(Method::Email, ""))
+            .is_err()
     );
-    let _: SessionReply = lea
-        .client
-        .call("/v1/me/code/confirm", &CodeCheck { code: sent.code })
-        .unwrap();
-    assert_eq!(lea.state().me.factor, Some(Method::Email));
-    let e = lea.sign_in(None).unwrap_err();
-    assert_eq!(e.code(), Some("code_sent"));
-    let n = app.sent_codes().len();
-    assert_eq!(lea.sign_in(None).unwrap_err().code(), Some("code_sent"));
-    assert_eq!(
-        app.sent_codes().len(),
-        n,
-        "no second message within a minute"
-    );
-    let c = last().code;
-    lea.sign_in(Some(c.clone())).unwrap();
-    assert_eq!(lea.sign_in(Some(c)).unwrap_err().code(), Some("wrong_code"));
 
     // SMS.
     let e = lea
@@ -1114,7 +1079,21 @@ max_token_age = 3_000_000_000
         last().to,
         cleis_server::delivery::To::Phone("+33699000012".into())
     );
-    lea.sign_in(Some(last().code)).unwrap();
+    let n = app.sent_codes().len();
+    assert_eq!(lea.sign_in(None).unwrap_err().code(), Some("code_sent"));
+    assert_eq!(
+        app.sent_codes().len(),
+        n,
+        "no second message within a minute"
+    );
+    let c = last().code;
+    let wrong = if c == "000000" { "111111" } else { "000000" };
+    assert_eq!(
+        lea.sign_in(Some(wrong.into())).unwrap_err().code(),
+        Some("wrong_code")
+    );
+    lea.sign_in(Some(c.clone())).unwrap();
+    assert_eq!(lea.sign_in(Some(c)).unwrap_err().code(), Some("wrong_code"));
 
     // Google: bound at set-up, each token used once, another account refused.
     let setup: CodeSetup = lea
@@ -1698,9 +1677,9 @@ fn organization_moves() {
     );
 }
 
-/// Scenario (mockup 57, D-187): a Super Admin sets e-mail, SMS and Google sign-in from the app;
-/// the server keeps them in its file, applies them at once, never sends a secret back, keeps
-/// a secret left out, and sends a test.
+/// Scenario (mockup 57, D-187): a Super Admin sets SMS and Google sign-in from the app; the
+/// server keeps them in its file, applies them at once, never sends a secret back, keeps a
+/// secret left out, and sends a test. E-mail is refused (retired, D-195).
 #[test]
 fn sending_set_from_the_app() {
     let dir = tempdir();
@@ -1722,33 +1701,19 @@ fn sending_set_from_the_app() {
         "host": "smtp.example-studio.com", "port": 465, "security": "tls",
         "username": "cleis@example-studio.com", "password": "s3cret-pass",
         "from": "Cleis <cleis@example-studio.com>"}});
-    let (st, v) = post(&mut lea.client, "/v1/sending", smtp);
-    assert_eq!(st, 200, "{v}");
-    assert_eq!(v["smtp"]["host"], "smtp.example-studio.com");
-    assert_eq!(
-        v["smtp"]["password"], "",
-        "a password is kept, not sent back"
-    );
-    assert!(!v.to_string().contains("s3cret"));
-    // Written in the file, applied at once: e-mail is now a sign-in method.
-    let file = std::fs::read_to_string(app.dir.join("cleis-server.toml")).unwrap();
-    assert!(file.contains("s3cret-pass") && file.starts_with("# Cleis server"));
-    assert!(app.config().methods().contains(&Method::Email));
-    // Saved again without a password: the one kept stays.
-    let again = serde_json::json!({"section": "smtp", "smtp": {
-        "host": "smtp.example-studio.com", "port": 587, "security": "starttls",
-        "username": "cleis@example-studio.com", "password": null,
-        "from": "Cleis <cleis@example-studio.com>"}});
-    let (st, _) = post(&mut lea.client, "/v1/sending", again);
-    assert_eq!(st, 200);
-    let smtp = app.config().smtp.unwrap();
-    assert_eq!((smtp.port, smtp.password.as_str()), (587, "s3cret-pass"));
+    let (st, _) = post(&mut lea.client, "/v1/sending", smtp);
+    assert_eq!(st, 400, "e-mail retired");
     // SMS: header values hidden when read back, kept when left hidden.
     let sms = serde_json::json!({"section": "sms", "sms": {
         "url": "https://sms.example-gateway.com/send", "method": "post",
         "headers": ["Authorization: Bearer tok-123"], "body": "{text}"}});
     let (_, v) = post(&mut lea.client, "/v1/sending", sms);
     assert_eq!(v["sms"]["headers"][0], format!("Authorization: {HIDDEN}"));
+    assert!(v.get("smtp").is_none());
+    // Written in the file, applied at once: SMS is now a sign-in method.
+    let file = std::fs::read_to_string(app.dir.join("cleis-server.toml")).unwrap();
+    assert!(file.contains("tok-123") && file.starts_with("# Cleis server"));
+    assert!(app.config().methods().contains(&Method::Sms));
     let sms = serde_json::json!({"section": "sms", "sms": {
         "url": "https://sms.example-gateway.com/send", "method": "POST",
         "headers": [format!("Authorization: {HIDDEN}")], "body": "{text} ({to})"}});
@@ -1765,11 +1730,17 @@ fn sending_set_from_the_app() {
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["oidc"][0]["domains"][0], "example-studio.com");
     assert!(app.config().methods().contains(&Method::Google));
-    // A test goes to Lea's address.
+    // A test SMS goes to the number typed; e-mail has none.
     let (st, _) = post(
         &mut lea.client,
         "/v1/sending/test",
         serde_json::json!({"method": "email"}),
+    );
+    assert_eq!(st, 400);
+    let (st, _) = post(
+        &mut lea.client,
+        "/v1/sending/test",
+        serde_json::json!({"method": "sms", "to": "+33 6 99 00 00 12"}),
     );
     assert_eq!(st, 200);
     assert!(app.sent_codes().iter().any(|c| c.code == "test"));
@@ -1783,7 +1754,7 @@ fn sending_set_from_the_app() {
     // Kept when the server starts again.
     let dir = srv.stop();
     let app = App::open(&dir).unwrap();
-    assert!(app.config().smtp.is_some() && app.config().sms.is_none());
+    assert!(app.config().sms.is_none() && !app.config().oidc.is_empty());
 }
 
 /// D-192: `/v1/wait` answers at once when a write passed what the app saw, and when the next

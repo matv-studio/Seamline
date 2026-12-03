@@ -19,8 +19,8 @@ cleis-server init --data DATA --org "Example Studio" [--listen 0.0.0.0:8443]
 It prints the first administrator's invitation code (valid 7 days). In Cleis: first launch →
 *Join an organization*, or Settings › Organization, with the server's address and the code.
 
-`DATA` holds `server.db` and `cleis-server.toml` (addresses, automatic backups, e-mail, SMS,
-Google / Microsoft sign-in). Without `--data`: `CLEIS_DATA`, else `/var/lib/cleis-server`
+`DATA` holds `server.db` and `cleis-server.toml` (addresses, automatic backups, SMS, Google /
+Microsoft sign-in). Without `--data`: `CLEIS_DATA`, else `/var/lib/cleis-server`
 (Linux), `/Library/Application Support/Cleis Server` (macOS), `%ProgramData%\Cleis Server`
 (Windows).
 
@@ -65,8 +65,6 @@ activity log does not verify, and members removed since the copy stay removed.
 The authenticator app always works. The other methods appear in Security policy once the server
 can carry them out; add the section to `cleis-server.toml`, then restart the server.
 
-- **E-mail**: `[smtp]` with `host`, `port` (587), `security` (`starttls`, `tls` or `none`),
-  `username`, `password`, `from`. The code goes to the member's address (Profile).
 - **SMS**: `[sms]` with the gateway's `url`, `method`, `headers` and `body`; `{to}`, `{code}` and
   `{text}` are replaced (JSON or form bodies are escaped). Any gateway reached by HTTPS works.
 - **Google**: create an OAuth client of type *Desktop app* in Google Cloud, then
@@ -88,5 +86,6 @@ Codes last 10 minutes, five wrong tries cancel one, a new one goes out at most o
 ten a day per member. An ID token is checked against the provider's published keys, must be
 recent and issued to Cleis, and is used only once.
 
-With `[smtp]`, invitations also go by e-mail, with the server's address as the admin's app knows
-it; *Resend* sends a new code the same way.
+The server sends no e-mail (retired in 0.3.8): an `[smtp]` section left from an earlier version is
+ignored. Invitation codes are passed on by the admin; Cleis opens the admin's own mail app with
+the invitation written out.

@@ -13,8 +13,6 @@ pub struct Config {
     /// `[::]:8443`), or several.
     pub listen: Vec<String>,
     pub backups: Backups,
-    /// Codes sent by e-mail (sign-in method "Email").
-    pub smtp: Option<Smtp>,
     /// Codes sent by SMS through any HTTP gateway.
     pub sms: Option<Sms>,
     /// Sign-in with Google or Microsoft accounts (OpenID Connect), by provider name.
@@ -26,7 +24,6 @@ impl Default for Config {
         Self {
             listen: vec!["0.0.0.0:8443".into(), "[::]:8443".into()],
             backups: Backups::default(),
-            smtp: None,
             sms: None,
             oidc: vec![],
         }
@@ -50,29 +47,6 @@ impl Default for Backups {
             keep: 30,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Smtp {
-    pub host: String,
-    #[serde(default = "smtp_port")]
-    pub port: u16,
-    /// `starttls` (default), `tls` or `none` (only for a relay on the same machine).
-    #[serde(default = "starttls")]
-    pub security: String,
-    #[serde(default)]
-    pub username: String,
-    #[serde(default)]
-    pub password: String,
-    /// `Cleis <vault@example-studio.com>`.
-    pub from: String,
-}
-
-fn smtp_port() -> u16 {
-    587
-}
-fn starttls() -> String {
-    "starttls".into()
 }
 
 /// Any SMS gateway reached by HTTPS: `{to}` and `{code}` are replaced in the URL and the body.
@@ -120,9 +94,6 @@ impl Config {
     pub fn methods(&self) -> Vec<cleis_core::org::Method> {
         use cleis_core::org::Method;
         let mut m = vec![Method::AuthenticatorApp];
-        if self.smtp.is_some() {
-            m.push(Method::Email);
-        }
         if self.sms.is_some() {
             m.push(Method::Sms);
         }
@@ -168,8 +139,6 @@ impl Config {
              # [backups]: automatic copies of the server file; dir relative to this folder.\n\
              #\n\
              # Optional sections:\n\
-             # [smtp]  host = \"smtp.example-studio.com\"  port = 587  security = \"starttls\"\n\
-             #         username = \"…\"  password = \"…\"  from = \"Cleis <vault@example-studio.com>\"\n\
              # [sms]   url = \"https://sms.example-gateway.com/send?to={{to}}\"  method = \"POST\"\n\
              #         headers = [\"Authorization: Bearer …\"]  body = \"Cleis code: {{code}}\"\n\
              #         ({{to}}, {{code}}, {{text}} are replaced; JSON or form bodies are escaped)\n\
@@ -194,8 +163,8 @@ impl Config {
             .map(|l| format!("{l}\n"))
             .collect();
         let head = if head.trim().is_empty() {
-            "# Cleis server configuration (D-63). E-mail, SMS and Google / Microsoft sign-in can\n\
-             # also be set from Cleis (Settings › Server).\n\n"
+            "# Cleis server configuration (D-63). SMS and Google / Microsoft sign-in can also be\n\
+             # set from Cleis (Settings › Server).\n\n"
                 .to_owned()
         } else {
             head
@@ -232,7 +201,7 @@ mod tests {
             "listen = [\"[::]:9000\"]\n[smtp]\nhost = \"smtp.example-studio.com\"\nfrom = \"Cleis <v@example-studio.com>\"\n[[oidc]]\nname = \"google\"\nissuer = \"https://accounts.google.com\"\nclient_id = \"x\"\n",
         )
         .unwrap();
-        assert_eq!(t.smtp.unwrap().port, 587);
+        // An [smtp] section from before 03/12/2026 (e-mail retired, D-195) is ignored.
         assert_eq!(t.oidc[0].name, "google");
         assert!(toml::from_str::<Config>("listen = 3").is_err());
         let _ = std::fs::remove_dir_all(d);

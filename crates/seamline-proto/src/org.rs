@@ -254,6 +254,8 @@ pub enum LogDetail {
 #[serde(rename_all = "snake_case")]
 pub enum Method {
     AuthenticatorApp,
+    /// Codes by e-mail: retired on 03/12/2026 (user's request, D-195). Kept so that a policy or
+    /// a member's factor written before still reads; never offered, never accepted.
     Email,
     Sms,
     Google,
@@ -261,9 +263,8 @@ pub enum Method {
 }
 
 impl Method {
-    pub const ALL: [Method; 5] = [
+    pub const ALL: [Method; 4] = [
         Method::AuthenticatorApp,
-        Method::Email,
         Method::Sms,
         Method::Google,
         Method::Microsoft,
@@ -1048,24 +1049,9 @@ pub struct Hello {
 /// back, only whether one is set.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sending {
-    pub smtp: Option<SmtpSetting>,
     pub sms: Option<SmsSetting>,
     #[serde(default)]
     pub oidc: Vec<OidcSetting>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SmtpSetting {
-    pub host: String,
-    pub port: u16,
-    /// `tls`, `starttls` or `none`.
-    pub security: String,
-    pub username: String,
-    /// Sent to the server: the new password, or `None` to keep the one it has. Read back:
-    /// `Some("")` when one is kept, `None` otherwise.
-    #[serde(default)]
-    pub password: Option<String>,
-    pub from: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1086,7 +1072,8 @@ pub struct OidcSetting {
     pub name: String,
     pub issuer: String,
     pub client_id: String,
-    /// As `SmtpSetting::password`.
+    /// Sent to the server: the new secret, or `None` to keep the one it has. Read back:
+    /// `Some("")` when one is kept, `None` otherwise.
     #[serde(default)]
     pub client_secret: Option<String>,
     #[serde(default)]
@@ -1096,19 +1083,17 @@ pub struct OidcSetting {
 /// A header value hidden when read back.
 pub const HIDDEN: &str = "••••";
 
-/// One section changed: `smtp`, `sms`, `google` or `microsoft`; `None` turns it off.
+/// One section changed: `sms`, `google` or `microsoft`; `None` turns it off.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SetSending {
     pub section: String,
-    #[serde(default)]
-    pub smtp: Option<SmtpSetting>,
     #[serde(default)]
     pub sms: Option<SmsSetting>,
     #[serde(default)]
     pub oidc: Option<OidcSetting>,
 }
 
-/// A test sent to the admin who asks: `Email` to their address, `Sms` to the phone given.
+/// A test SMS to the phone given (`Sms`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TestSending {
     pub method: Method,
