@@ -4,6 +4,12 @@ One program, `cleis-server`, for Linux, Windows and macOS, or a container. The a
 the certificate pinned in each invitation code: any network works (VPN address, local network,
 Internet), with no certificate authority and no domain name.
 
+The server archive of a version (`Cleis-Server-<version>-<commit>.zip`) holds it for Linux
+(`linux-x64`, `linux-arm64`, static: any distribution), Windows (`windows-x64`) and QNAP
+(`qnap`): no need to install the app on the server. On Windows, unzip it, then run
+`windows-x64\cleis-server.exe` from an administrator terminal (sections 1 and 2); `install` copies
+it to `%ProgramFiles%\Cleis Server` and opens the port in the Windows firewall.
+
 ## 1. Create the organization
 
 ```
