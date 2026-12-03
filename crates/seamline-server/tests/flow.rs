@@ -118,6 +118,7 @@ impl Person {
                 remembered: None,
                 id_token,
                 pin: self.pin.clone(),
+                key: Some(self.account.public().0.to_vec()),
             },
         )?;
         self.client.token = Some(reply.token.clone());
@@ -205,6 +206,7 @@ fn organization_flow() {
                     member: lea.member,
                     wrapped: wrap_key(&lea.account.public(), &org_secret, b"cleis/org-key")
                         .unwrap(),
+                    key: None,
                 }],
             },
         )
@@ -256,6 +258,7 @@ fn organization_flow() {
                 spaces: vec![general],
                 address: String::new(),
                 secret: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -280,6 +283,7 @@ fn organization_flow() {
                 spaces: vec![],
                 address: String::new(),
                 secret: None,
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -303,6 +307,7 @@ fn organization_flow() {
                         general.0.as_bytes(),
                     )
                     .unwrap(),
+                    key: None,
                 }],
             },
         )
@@ -834,6 +839,7 @@ fn organization_flow() {
                     space: general,
                     member: lea.member,
                     wrapped: wrap_key(&lea.account.public(), &k2, general.0.as_bytes()).unwrap(),
+                    key: None,
                 }],
                 org_wrapped: None,
                 recovery_wrapped: None,
@@ -1005,6 +1011,7 @@ max_token_age = 3_000_000_000
                 spaces: vec![],
                 address: "vault.example-studio.lan:8443".into(),
                 secret: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1156,6 +1163,7 @@ fn admin_delegations() {
                 spaces: vec![],
                 address: String::new(),
                 secret: None,
+                ..Default::default()
             },
         )
     };
@@ -1246,6 +1254,7 @@ fn organization_pin() {
                 spaces: vec![],
                 address: String::new(),
                 secret: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1481,6 +1490,7 @@ fn big_pulls_come_in_parts() {
                     member: lea.member,
                     wrapped: wrap_key(&lea.account.public(), &org_secret, b"cleis/org-key")
                         .unwrap(),
+                    key: None,
                 }],
             },
         )
@@ -1819,4 +1829,185 @@ fn waiting_for_changes() {
         .unwrap();
     assert_eq!(now.seq, woke.seq);
     srv.stop();
+}
+
+/// D-193 (mockups 58): a code that never expires; another computer of a member, with its own
+/// keys, its own copy of the space key, signing in as the same member; the member's groups
+/// made by admins only; the computer gone with the member.
+#[test]
+fn another_computer_of_a_member() {
+    let dir = tempdir().join("data");
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let srv = Server::start(dir.clone());
+    let mut lea = join(&srv.addr, &code, "Lea Martin", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let general = SpaceId::new();
+    let k1 = SymmetricKey::generate().unwrap();
+    let org = KeyPair::generate().unwrap();
+    let _: PushReply = lea
+        .client
+        .call(
+            "/v1/spaces",
+            &NewSpace {
+                id: general,
+                sealed: seal(&k1, b"space", b"General").unwrap(),
+                mode: SpaceMode::EndToEnd,
+                reserved: false,
+                wrapped: wrap_key(&lea.account.public(), &k1, general.0.as_bytes()).unwrap(),
+                org_wrapped: None,
+                recovery_wrapped: None,
+            },
+        )
+        .unwrap();
+    let _ = org;
+    // A code that never expires, for a Member, with a group to join.
+    let group = cleis_core::GroupId::new();
+    let inv: InviteReply = lea
+        .client
+        .call(
+            "/v1/invites",
+            &NewInvite {
+                name: "Hugo Bernard".into(),
+                email: "hugo@example-studio.com".into(),
+                role: "member".into(),
+                spaces: vec![general],
+                forever: true,
+                groups: vec![group],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let st = lea.state();
+    assert_eq!(st.invites[0].expires, NO_EXPIRY);
+    let mut hugo = join(&srv.addr, &inv.code, "", "").unwrap();
+    hugo.sign_in(None).unwrap();
+    // The group waits for an admin's app; Hugo does not see it.
+    let st = lea.state();
+    let hv = st.members.iter().find(|m| m.id == hugo.member).unwrap();
+    assert_eq!(hv.join_groups, vec![group]);
+    assert!(
+        hugo.state()
+            .members
+            .iter()
+            .all(|m| m.join_groups.is_empty())
+    );
+    let _: PushReply = lea
+        .client
+        .call("/v1/members/groups-done", &IdOnly { id: hugo.member.0 })
+        .unwrap();
+    assert!(lea.state().members.iter().all(|m| m.join_groups.is_empty()));
+    // Lea wraps General for Hugo.
+    let grant = |who: &Person, p: &Pending, k: &SymmetricKey| {
+        let _: PushReply = who
+            .client
+            .call(
+                "/v1/grants",
+                &Grants {
+                    wraps: vec![Wrap {
+                        space: p.space,
+                        member: p.member,
+                        wrapped: wrap_key(
+                            &cleis_crypto::PublicKey(p.account_public),
+                            k,
+                            p.space.0.as_bytes(),
+                        )
+                        .unwrap(),
+                        key: Some(p.account_public.to_vec()),
+                    }],
+                },
+            )
+            .unwrap();
+    };
+    let st = lea.state();
+    grant(&lea, &st.pending[0], &k1);
+
+    // Hugo adds his laptop (a Member may); a Read only member may not.
+    let dev: InviteReply = hugo
+        .client
+        .call(
+            "/v1/invites/device",
+            &DeviceInvite {
+                member: hugo.member,
+                days: Some(1),
+                forever: false,
+                address: String::new(),
+            },
+        )
+        .unwrap();
+    assert!(
+        lea.state().invites.is_empty(),
+        "not listed as an invitation"
+    );
+    let mut laptop = join(&srv.addr, &dev.code, "", "").unwrap();
+    assert_eq!(laptop.member, hugo.member, "the same member");
+    assert!(join(&srv.addr, &dev.code, "", "").is_err(), "once");
+    laptop.sign_in(None).unwrap();
+    let st = laptop.state();
+    assert_eq!(st.me.id, hugo.member);
+    assert_eq!(st.me.devices, 1);
+    assert!(st.spaces[0].wrapped.is_none(), "no copy for the laptop yet");
+    // Hugo's first computer wraps the key to the laptop.
+    let st = hugo.state();
+    let p = st
+        .pending
+        .iter()
+        .find(|p| p.account_public == laptop.account.public().0)
+        .expect("the laptop's key is pending");
+    grant(&hugo, p, &k1);
+    let st = laptop.state();
+    let lk = unwrap_key(
+        &laptop.account,
+        st.spaces[0].wrapped.as_ref().unwrap(),
+        general.0.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(lk, k1);
+    // Hugo's own copy is still his first key's.
+    let hk = unwrap_key(
+        &hugo.account,
+        hugo.state().spaces[0].wrapped.as_ref().unwrap(),
+        general.0.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(hk, k1);
+    // A row pushed from the laptop is Hugo's.
+    let r: PushReply = laptop
+        .client
+        .call(
+            "/v1/push",
+            &Changes {
+                rows: vec![row(general, &k1, "b", "Slack", 2000, 1)],
+                purged: vec![],
+                seq: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(r.refused.is_empty());
+
+    // Groups: an admin's only.
+    let g = Row {
+        kind: "group".into(),
+        ..row(general, &k1, "g1", "Studio", 3000, 1)
+    };
+    let r: PushReply = hugo
+        .client
+        .call(
+            "/v1/push",
+            &Changes {
+                rows: vec![g.clone()],
+                purged: vec![],
+                seq: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(r.refused.len(), 1, "a Member does not write groups");
+
+    // Removed: the laptop cannot sign in any more.
+    let _: PushReply = lea
+        .client
+        .call("/v1/members/revoke", &IdOnly { id: hugo.member.0 })
+        .unwrap();
+    assert!(laptop.sign_in(None).is_err());
 }

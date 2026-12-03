@@ -89,6 +89,11 @@ pub fn configure(conn: &Connection) -> rusqlite::Result<()> {
         // Rights in a space below the role (D-101): no editing, passwords not shown.
         ("access", "no_edit", "INTEGER NOT NULL DEFAULT 0"),
         ("access", "no_show", "INTEGER NOT NULL DEFAULT 0"),
+        // A member's other computers (D-193): a device code names the member; the session
+        // keeps the key it was opened with; groups an invitation names.
+        ("invites", "member", "TEXT"),
+        ("invites", "groups", "TEXT"),
+        ("sessions", "public", "BLOB"),
     ] {
         let has: bool = conn
             .prepare(&format!(
@@ -105,7 +110,12 @@ pub fn configure(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS code_sends (member TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
          CREATE TABLE IF NOT EXISTS pin_ok (member TEXT NOT NULL, device TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY (member, device)) STRICT;
          CREATE TABLE IF NOT EXISTS published (member TEXT PRIMARY KEY REFERENCES members(id), token_hash BLOB NOT NULL UNIQUE, ics BLOB NOT NULL, updated INTEGER NOT NULL) STRICT;
-         UPDATE members SET factor = 'authenticator_app' WHERE totp IS NOT NULL AND factor IS NULL;",
+         UPDATE members SET factor = 'authenticator_app' WHERE totp IS NOT NULL AND factor IS NULL;
+         CREATE TABLE IF NOT EXISTS member_keys (public BLOB PRIMARY KEY, member TEXT NOT NULL REFERENCES members(id), verify_key BLOB NOT NULL UNIQUE, device TEXT NOT NULL, added INTEGER NOT NULL) STRICT;
+         CREATE TABLE IF NOT EXISTS key_access (space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE, public BLOB NOT NULL REFERENCES member_keys(public) ON DELETE CASCADE, wrapped BLOB NOT NULL, PRIMARY KEY (space, public)) STRICT;
+         CREATE TABLE IF NOT EXISTS key_admin (public BLOB PRIMARY KEY REFERENCES member_keys(public) ON DELETE CASCADE, wrapped BLOB NOT NULL) STRICT;
+         CREATE TABLE IF NOT EXISTS key_super (public BLOB PRIMARY KEY REFERENCES member_keys(public) ON DELETE CASCADE, wrapped BLOB NOT NULL) STRICT;
+         CREATE TABLE IF NOT EXISTS join_groups (member TEXT PRIMARY KEY REFERENCES members(id), groups TEXT NOT NULL) STRICT;",
     )?;
     Ok(())
 }

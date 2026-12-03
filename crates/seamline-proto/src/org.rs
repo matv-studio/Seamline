@@ -768,6 +768,10 @@ pub struct SessionRequest {
     /// The organization's PIN, when its policy asks for one (D-79).
     #[serde(default)]
     pub pin: Option<String>,
+    /// The key this computer signs with, when it is one of the member's other computers
+    /// (D-193, "Add a device"). None: the member's first key.
+    #[serde(with = "b64::opt", default)]
+    pub key: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -867,6 +871,13 @@ pub struct MemberView {
     /// Spaces where the member may do less than the role allows (D-101, mockup 46f).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub limits: BTreeMap<SpaceId, SpaceLimit>,
+    /// The member's computers added with a device code (D-193), beside the first one.
+    #[serde(default)]
+    pub devices: u32,
+    /// Groups the invitation named (mockup 58a), for an admin's app to add the member to
+    /// (groups are sealed: the server cannot); shown to those who manage members.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub join_groups: Vec<crate::GroupId>,
 }
 
 impl MemberView {
@@ -1164,6 +1175,10 @@ pub struct Wrap {
     pub member: MemberId,
     #[serde(with = "b64")]
     pub wrapped: Vec<u8>,
+    /// The member's key it is wrapped to (D-193: a member's other computers have their own):
+    /// `Pending::account_public`. None: the member's first key.
+    #[serde(with = "b64::opt", default)]
+    pub key: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1195,7 +1210,7 @@ pub struct Reserve {
     pub reserved: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct NewInvite {
     pub name: String,
     pub email: String,
@@ -1207,7 +1222,32 @@ pub struct NewInvite {
     /// Shared folder (D-78): the code is made by the inviting app; only this goes to the folder.
     #[serde(default)]
     pub secret: Option<InviteSecret>,
+    /// How long the code works (mockup 58a): days, or `None` for the server's default (7).
+    #[serde(default)]
+    pub days: Option<u32>,
+    /// The code works until used or revoked.
+    #[serde(default)]
+    pub forever: bool,
+    /// Groups to add the member to once joined (an admin's app does it).
+    #[serde(default)]
+    pub groups: Vec<crate::GroupId>,
 }
+
+/// "Add a device" (D-193, mockup 58d): a code that adds another computer to an existing member.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeviceInvite {
+    pub member: MemberId,
+    #[serde(default)]
+    pub days: Option<u32>,
+    #[serde(default)]
+    pub forever: bool,
+    /// The server's address as members reach it: put in the e-mail.
+    #[serde(default)]
+    pub address: String,
+}
+
+/// An invitation that never expires (`InviteView::expires`).
+pub const NO_EXPIRY: i64 = i64::MAX;
 
 /// What an invitation keeps of its code when the code must not be known to the folder's readers
 /// (D-78): its hash, and the public key of the proof it gives.

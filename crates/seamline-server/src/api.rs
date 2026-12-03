@@ -54,6 +54,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/invites", post(invite))
         .route("/v1/invites/revoke", post(revoke_invite))
         .route("/v1/invites/renew", post(renew_invite))
+        .route("/v1/invites/device", post(device_invite))
+        .route("/v1/members/groups-done", post(groups_done))
         .route("/v1/roles", post(set_roles))
         .route("/v1/policy", post(set_policy))
         .route("/v1/log", post(report))
@@ -380,7 +382,48 @@ fn view(conn: &Connection, m: &Member) -> rusqlite::Result<MemberView> {
         } else {
             limits_of(conn, m.id)?
         },
+        devices: device_keys(conn, m.id)?.len() as u32,
+        join_groups: conn
+            .query_row(
+                "SELECT groups FROM join_groups WHERE member = ?1",
+                [m.id.to_string()],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|g| serde_json::from_str(&g).ok())
+            .unwrap_or_default(),
     })
+}
+
+/// A member's other computers' keys (D-193): `(account public key, verify key)`.
+fn device_keys(conn: &Connection, member: MemberId) -> rusqlite::Result<Vec<([u8; 32], [u8; 32])>> {
+    let mut st = conn
+        .prepare("SELECT public, verify_key FROM member_keys WHERE member = ?1 ORDER BY added")?;
+    st.query_map([member.to_string()], |r| {
+        let a: Vec<u8> = r.get(0)?;
+        let b: Vec<u8> = r.get(1)?;
+        Ok((
+            a.try_into().unwrap_or([0; 32]),
+            b.try_into().unwrap_or([0; 32]),
+        ))
+    })?
+    .collect()
+}
+
+/// A key already used by a member, first or other computer (a vault joins once).
+fn key_known(conn: &Connection, public: &[u8; 32]) -> rusqlite::Result<bool> {
+    Ok(conn
+        .prepare("SELECT 1 FROM members WHERE account_public = ?1")?
+        .exists([&public[..]])?
+        || conn
+            .prepare("SELECT 1 FROM member_keys WHERE public = ?1")?
+            .exists([&public[..]])?)
+}
+
+/// Whether `key` is one of `member`'s other computers' keys (not its first).
+fn other_key(conn: &Connection, member: MemberId, key: &[u8]) -> rusqlite::Result<bool> {
+    conn.prepare("SELECT 1 FROM member_keys WHERE public = ?1 AND member = ?2")?
+        .exists(params![key, member.to_string()])
 }
 
 fn supers(conn: &Connection) -> rusqlite::Result<usize> {
@@ -396,6 +439,9 @@ pub struct Caller {
     pub role: Role,
     pub device: String,
     pub setup_only: bool,
+    /// The key the session was opened with, when it is one of the member's other computers
+    /// (D-193): the space and admin keys it is given are wrapped to it.
+    pub key: Option<[u8; 32]>,
 }
 
 impl Caller {
@@ -459,6 +505,7 @@ impl FromRequestParts<Arc<App>> for Caller {
                 role: role_of(&conn, &m.role),
                 device,
                 setup_only: false,
+                key: None,
             });
         }
         let token = parts
@@ -469,16 +516,19 @@ impl FromRequestParts<Arc<App>> for Caller {
             .ok_or_else(|| ApiErr::unauthorized("unauthorized", "Sign in again."))?;
         let hash = sha256(token.as_bytes());
         let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
-        let found: Option<(String, String, i64)> = conn
+        #[allow(clippy::type_complexity)]
+        let found: Option<(String, String, i64, Option<Vec<u8>>)> = conn
             .query_row(
-                "SELECT s.member, s.device, s.setup_only FROM sessions s JOIN members m ON m.id = s.member
-                 WHERE s.token_hash = ?1 AND s.expires > ?2 AND m.revoked IS NULL",
+                "SELECT s.member, s.device, s.setup_only, s.public FROM sessions s JOIN members m ON m.id = s.member
+                 WHERE s.token_hash = ?1 AND s.expires > ?2 AND m.revoked IS NULL
+                   AND (s.public IS NULL OR s.public IN (SELECT public FROM member_keys))",
                 params![&hash[..], now()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let (member, device, setup_only) =
+        let (member, device, setup_only, key) =
             found.ok_or_else(|| ApiErr::unauthorized("unauthorized", "Sign in again."))?;
+        let key: Option<[u8; 32]> = key.and_then(|k| k.try_into().ok());
         conn.execute(
             "UPDATE sessions SET last = ?2 WHERE token_hash = ?1 AND last < ?2 - 60",
             params![&hash[..], now()],
@@ -498,6 +548,7 @@ impl FromRequestParts<Arc<App>> for Caller {
             role: role_of(&conn, &role_id),
             device,
             setup_only: setup_only != 0,
+            key,
         })
     }
 }
@@ -511,8 +562,48 @@ fn space_exists(conn: &Connection, s: SpaceId) -> rusqlite::Result<bool> {
 
 /// The member was given the space and holds its key.
 fn has_key(conn: &Connection, s: SpaceId, m: MemberId) -> rusqlite::Result<bool> {
-    conn.prepare("SELECT 1 FROM access WHERE space = ?1 AND member = ?2 AND wrapped IS NOT NULL")?
-        .exists([s.to_string(), m.to_string()])
+    Ok(conn
+        .prepare("SELECT 1 FROM access WHERE space = ?1 AND member = ?2 AND wrapped IS NOT NULL")?
+        .exists([s.to_string(), m.to_string()])?
+        // D-193: or one of the member's other computers holds it.
+        || conn
+            .prepare(
+                "SELECT 1 FROM key_access k JOIN member_keys d ON d.public = k.public
+                 JOIN access a ON a.space = k.space AND a.member = d.member
+                 WHERE k.space = ?1 AND d.member = ?2",
+            )?
+            .exists([s.to_string(), m.to_string()])?)
+}
+
+/// Keeps a key wrapped to one of `member`'s other computers (D-193) in `table` (`key_admin`,
+/// `key_super`); false when `key` is not one of theirs or a copy is already there.
+fn keep_other(
+    conn: &Connection,
+    table: &str,
+    member: MemberId,
+    key: &[u8],
+    wrapped: &[u8],
+) -> rusqlite::Result<bool> {
+    Ok(other_key(conn, member, key)?
+        && conn.execute(
+            &format!("INSERT OR IGNORE INTO {table}(public, wrapped) VALUES (?1, ?2)"),
+            params![key, wrapped],
+        )? == 1)
+}
+
+/// The key a wrap is for, when it is another computer's (not the member's first).
+fn wrap_other<'a>(conn: &Connection, w: &'a Wrap) -> rusqlite::Result<Option<&'a [u8]>> {
+    let Some(k) = w.key.as_deref() else {
+        return Ok(None);
+    };
+    let first: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT account_public FROM members WHERE id = ?1",
+            [w.member.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok((first.as_deref() != Some(k)).then_some(k))
 }
 
 fn in_space(conn: &Connection, s: SpaceId, m: MemberId) -> rusqlite::Result<bool> {
@@ -758,14 +849,20 @@ async fn join(
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     let t = now();
     #[allow(clippy::type_complexity)]
-    let invite: Option<(String, String, String, String, String, Option<String>)> = if req
-        .token
-        .is_empty()
-    {
+    let invite: Option<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = if req.token.is_empty() {
         // Shared folder (D-78): the code proven by a signature, never shown to the folder.
         let proof: [u8; 64] = req.proof.as_slice().try_into().unwrap_or([0; 64]);
         let mut st = conn.prepare(
-            "SELECT id, name, email, role, spaces, created_by, proof_key FROM invites WHERE expires > ?1 AND proof_key IS NOT NULL",
+            "SELECT id, name, email, role, spaces, created_by, proof_key, member, groups FROM invites WHERE expires > ?1 AND proof_key IS NOT NULL",
         )?;
         let rows: Vec<_> = st
             .query_map([t], |r| {
@@ -777,6 +874,8 @@ async fn join(
                         r.get(3)?,
                         r.get(4)?,
                         r.get(5)?,
+                        r.get(7)?,
+                        r.get(8)?,
                     ),
                     r.get::<_, Vec<u8>>(6)?,
                 ))
@@ -797,13 +896,25 @@ async fn join(
             .map(|(i, _)| i)
     } else {
         conn.query_row(
-            "SELECT id, name, email, role, spaces, created_by FROM invites WHERE token_hash = ?1 AND expires > ?2",
+            "SELECT id, name, email, role, spaces, created_by, member, groups FROM invites WHERE token_hash = ?1 AND expires > ?2",
             params![&sha256(&req.token)[..], t],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
         )
         .optional()?
     };
-    let Some((invite_id, name, email, role, spaces, created_by)) = invite else {
+    let Some((invite_id, name, email, role, spaces, created_by, for_member, groups)) = invite
+    else {
         drop(conn);
         throttle(&app, &peer, true)?;
         return Err(ApiErr::unauthorized(
@@ -821,6 +932,46 @@ async fn join(
     {
         return Err(ApiErr::bad("Signature does not match."));
     }
+    // D-193: a device code adds this computer's keys to the member it names.
+    if let Some(of) = for_member {
+        let of = MemberId(of.parse().unwrap_or_default());
+        let Some(m) = member(&conn, of)?.filter(|m| m.revoked.is_none()) else {
+            return Err(ApiErr::unauthorized(
+                "expired",
+                "This invitation code is not valid any more.",
+            ));
+        };
+        if key_known(&conn, &req.account_public)? {
+            return Err(ApiErr::bad(
+                "This vault already belongs to the organization.",
+            ));
+        }
+        let tx = conn.unchecked_transaction()?;
+        conn.execute(
+            "INSERT INTO member_keys(public, member, verify_key, device, added) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![&req.account_public[..], m.id.to_string(), &req.verify_key[..], req.device, t],
+        )?;
+        conn.execute("DELETE FROM invites WHERE id = ?1", [invite_id])?;
+        app.record(
+            &conn,
+            Event {
+                seq: 0,
+                at: t,
+                member: Some(m.id),
+                device: req.device.clone(),
+                action: Action::Joined,
+                space: None,
+                item: None,
+                detail: None,
+                note: format!("{}: another computer", m.name),
+            },
+        )?;
+        tx.commit()?;
+        return Ok(Json(JoinReply {
+            member: m.id,
+            org: org_info(&conn, &app.cert)?,
+        }));
+    }
     let name = if name.trim().is_empty() {
         req.name.trim().to_owned()
     } else {
@@ -834,10 +985,7 @@ async fn join(
     if name.is_empty() {
         return Err(ApiErr::bad("Enter your name."));
     }
-    if conn
-        .prepare("SELECT 1 FROM members WHERE account_public = ?1")?
-        .exists([&req.account_public[..]])?
-    {
+    if key_known(&conn, &req.account_public)? {
         return Err(ApiErr::bad(
             "This vault already belongs to the organization.",
         ));
@@ -856,6 +1004,13 @@ async fn join(
                 params![s.to_string(), id.to_string(), created_by],
             )?;
         }
+    }
+    // Mockup 58a: the groups the invitation named wait for an admin's app.
+    if let Some(g) = groups.filter(|g| g != "[]" && !g.is_empty()) {
+        conn.execute(
+            "INSERT OR REPLACE INTO join_groups(member, groups) VALUES (?1, ?2)",
+            params![id.to_string(), g],
+        )?;
     }
     conn.execute("DELETE FROM invites WHERE id = ?1", [invite_id])?;
     app.record(
@@ -972,8 +1127,8 @@ async fn session(
     let token = random_token()?;
     conn.execute("DELETE FROM sessions WHERE expires < ?1", [t])?;
     conn.execute(
-        "INSERT INTO sessions(token_hash, member, device, expires, setup_only, last) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![&sha256(token.as_bytes())[..], m.id.to_string(), req.device, t + SESSION_SECS, setup_only as i64, t],
+        "INSERT INTO sessions(token_hash, member, device, expires, setup_only, last, public) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![&sha256(token.as_bytes())[..], m.id.to_string(), req.device, t + SESSION_SECS, setup_only as i64, t, session_key(&m, &req)],
     )?;
     conn.execute(
         "UPDATE members SET last_sign_in = ?2, last_device = ?3 WHERE id = ?1",
@@ -1000,6 +1155,34 @@ async fn session(
     }))
 }
 
+/// The verify key a sign-in is checked with: the member's first, or the other computer's the
+/// request names (D-193); `None`: a key the member does not have (any more).
+fn signing_key(
+    conn: &Connection,
+    m: &Member,
+    req: &SessionRequest,
+) -> rusqlite::Result<Option<[u8; 32]>> {
+    match req.key.as_deref() {
+        None => Ok(Some(m.verify_key)),
+        Some(k) if k == m.account_public => Ok(Some(m.verify_key)),
+        Some(k) => conn
+            .query_row(
+                "SELECT verify_key FROM member_keys WHERE public = ?1 AND member = ?2",
+                params![k, m.id.to_string()],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+            .map(|v| v.and_then(|v| v.try_into().ok())),
+    }
+}
+
+/// The session's key, kept when it is another computer's (D-193).
+fn session_key(m: &Member, req: &SessionRequest) -> Option<Vec<u8>> {
+    req.key
+        .clone()
+        .filter(|k| k.len() == 32 && k[..] != m.account_public[..])
+}
+
 /// Challenge, member and signature, then the second step as far as it goes without the network.
 fn session_check(app: &App, peer: &Peer, req: &SessionRequest, t: i64) -> Result<Next, ApiErr> {
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -1022,8 +1205,19 @@ fn session_check(app: &App, peer: &Peer, req: &SessionRequest, t: i64) -> Result
             "This account was removed from the organization.",
         ));
     }
+    // D-193: another computer of the member signs with its own key.
+    let verify_key = match signing_key(&conn, &m, req)? {
+        Some(k) => k,
+        None => {
+            throttle(app, peer, true)?;
+            return Err(ApiErr::unauthorized(
+                "revoked",
+                "This computer is not part of the organization any more.",
+            ));
+        }
+    };
     if verify(
-        &VerifyingKey(m.verify_key),
+        &VerifyingKey(verify_key),
         SIGN_IN_DOMAIN,
         &sign_in_message(&req.nonce, &app.cert),
         &req.signature,
@@ -1669,6 +1863,75 @@ fn end_sessions(conn: &Connection, id: MemberId) -> rusqlite::Result<()> {
 
 // ---------- State ----------
 
+/// The organization (or Super Admin) key as the caller's computer holds it (D-193): wrapped to
+/// the member's first key in `first`, to another computer's in `other`.
+fn held_key(
+    conn: &Connection,
+    first: &str,
+    other: &str,
+    caller: &Caller,
+) -> rusqlite::Result<Option<Vec<u8>>> {
+    match &caller.key {
+        Some(k) => conn
+            .query_row(
+                &format!("SELECT wrapped FROM {other} WHERE public = ?1"),
+                [&k[..]],
+                |r| r.get(0),
+            )
+            .optional(),
+        None => conn
+            .query_row(
+                &format!("SELECT wrapped FROM {first} WHERE member = ?1"),
+                [caller.id.to_string()],
+                |r| r.get(0),
+            )
+            .optional(),
+    }
+}
+
+/// The keys of `who` (first and other computers) without their copy of the key kept in
+/// `first` / `other`: the caller's app wraps them (never its own computer's).
+fn missing_keys(
+    conn: &Connection,
+    first: &str,
+    other: &str,
+    who: &[&Member],
+    caller: &Caller,
+) -> rusqlite::Result<Vec<Pending>> {
+    let mut out = vec![];
+    for m in who {
+        let mine = m.id == caller.id;
+        if !(mine && caller.key.is_none())
+            && !conn
+                .prepare(&format!("SELECT 1 FROM {first} WHERE member = ?1"))?
+                .exists([m.id.to_string()])?
+        {
+            out.push(Pending {
+                space: SpaceId(Uuid::nil()),
+                member: m.id,
+                account_public: m.account_public,
+                granted_by: None,
+            });
+        }
+        for (k, _) in device_keys(conn, m.id)? {
+            if (mine && caller.key == Some(k))
+                || conn
+                    .prepare(&format!("SELECT 1 FROM {other} WHERE public = ?1"))?
+                    .exists([&k[..]])?
+            {
+                continue;
+            }
+            out.push(Pending {
+                space: SpaceId(Uuid::nil()),
+                member: m.id,
+                account_public: k,
+                granted_by: None,
+            });
+        }
+    }
+    Ok(out)
+}
+
 async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<cleis_core::org::State> {
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     let me = member(&conn, caller.id)?.ok_or_else(|| ApiErr::not_found("member"))?;
@@ -1751,18 +2014,42 @@ async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<cleis_core::o
         let access: Vec<(String, Option<Vec<u8>>, Vec<u8>, Option<String>)> = st
             .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let wrapped = access
-            .iter()
-            .find(|a| a.0 == caller.id.to_string())
-            .and_then(|a| a.1.clone());
+        let mine = access.iter().find(|a| a.0 == caller.id.to_string());
+        let wrapped = match (&caller.key, mine) {
+            // D-193: another computer gets the copy wrapped to its own key.
+            (Some(k), Some(_)) => conn
+                .query_row(
+                    "SELECT wrapped FROM key_access WHERE space = ?1 AND public = ?2",
+                    params![&id, &k[..]],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            (None, Some(a)) => a.1.clone(),
+            (_, None) => None,
+        };
         for (m, w, public, by) in &access {
+            let member = MemberId(m.parse().unwrap_or_default());
+            let granted_by = by.as_ref().and_then(|b| b.parse().ok()).map(MemberId);
             if w.is_none() {
                 pending.push(Pending {
                     space: sid,
-                    member: MemberId(m.parse().unwrap_or_default()),
+                    member,
                     account_public: public.clone().try_into().unwrap_or([0; 32]),
-                    granted_by: by.as_ref().and_then(|b| b.parse().ok()).map(MemberId),
+                    granted_by,
                 });
+            }
+            for (k, _) in device_keys(&conn, member)? {
+                if !conn
+                    .prepare("SELECT 1 FROM key_access WHERE space = ?1 AND public = ?2")?
+                    .exists(params![&id, &k[..]])?
+                {
+                    pending.push(Pending {
+                        space: sid,
+                        member,
+                        account_public: k,
+                        granted_by,
+                    });
+                }
             }
         }
         let items: u32 = conn.query_row(
@@ -1802,61 +2089,30 @@ async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<cleis_core::o
         .collect();
 
     let org_key: Option<Vec<u8>> = if is_admin_role(&me.role) {
-        conn.query_row(
-            "SELECT wrapped FROM admin_keys WHERE member = ?1",
-            [caller.id.to_string()],
-            |r| r.get(0),
-        )
-        .optional()?
+        held_key(&conn, "admin_keys", "key_admin", &caller)?
     } else {
         None
     };
     let mut pending_admins = vec![];
     if org_key.is_some() {
-        for m in all
-            .iter()
-            .filter(|m| is_admin_role(&m.role) && m.id != caller.id)
-        {
-            if !conn
-                .prepare("SELECT 1 FROM admin_keys WHERE member = ?1")?
-                .exists([m.id.to_string()])?
-            {
-                pending_admins.push(Pending {
-                    space: SpaceId(Uuid::nil()),
-                    member: m.id,
-                    account_public: m.account_public,
-                    granted_by: None,
-                });
-            }
-        }
+        let admins: Vec<&Member> = all.iter().filter(|m| is_admin_role(&m.role)).collect();
+        pending_admins = missing_keys(&conn, "admin_keys", "key_admin", &admins, &caller)?;
     }
     let super_key: Option<Vec<u8>> = if me.role == SUPER_ADMIN {
-        conn.query_row(
-            "SELECT wrapped FROM super_keys WHERE member = ?1",
-            [caller.id.to_string()],
-            |r| r.get(0),
-        )
-        .optional()?
+        held_key(&conn, "super_keys", "key_super", &caller)?
     } else {
         None
     };
     let mut pending_supers = vec![];
     if super_key.is_some() {
-        for m in all
-            .iter()
-            .filter(|m| m.role == SUPER_ADMIN && m.id != caller.id)
-        {
-            if !conn
-                .prepare("SELECT 1 FROM super_keys WHERE member = ?1")?
-                .exists([m.id.to_string()])?
-            {
-                pending_supers.push(Pending {
-                    space: SpaceId(Uuid::nil()),
-                    member: m.id,
-                    account_public: m.account_public,
-                    granted_by: None,
-                });
-            }
+        let supers: Vec<&Member> = all.iter().filter(|m| m.role == SUPER_ADMIN).collect();
+        pending_supers = missing_keys(&conn, "super_keys", "key_super", &supers, &caller)?;
+    }
+    // Groups an invitation named: only those who manage members add them (mockup 58a).
+    let mut views = views;
+    if !manage {
+        for v in &mut views {
+            v.join_groups.clear();
         }
     }
     let events: u64 = if audit {
@@ -2046,6 +2302,8 @@ async fn push(
         };
         let allowed = caller.role.can(Perm::Edit)
             && caller.role.can(perm)
+            // Mockup 58e (D-193): the members' groups are made and changed by admins only.
+            && (row.kind != "group" || caller.role.can(Perm::Manage))
             && (caller.role.is_admin() || !no_edit(&conn, row.space, caller.id)?)
             && match &ex {
                 Some(ex) => {
@@ -2181,10 +2439,19 @@ async fn create_space(
         "INSERT INTO spaces(id, sealed, mode, key_gen, org_wrapped, recovery_wrapped, created, reserved) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7)",
         params![req.id.to_string(), req.sealed, mode_str(req.mode), req.org_wrapped, req.recovery_wrapped, now(), req.reserved],
     )?;
+    // D-193: made on another computer of the member, the key is wrapped to that computer; the
+    // member's first key gets its copy as a pending grant.
+    let first: Option<&[u8]> = caller.key.is_none().then_some(&req.wrapped[..]);
     conn.execute(
         "INSERT INTO access(space, member, wrapped, granted_by) VALUES (?1, ?2, ?3, ?2)",
-        params![req.id.to_string(), caller.id.to_string(), req.wrapped],
+        params![req.id.to_string(), caller.id.to_string(), first],
     )?;
+    if let Some(k) = &caller.key {
+        conn.execute(
+            "INSERT INTO key_access(space, public, wrapped) VALUES (?1, ?2, ?3)",
+            params![req.id.to_string(), &k[..], req.wrapped],
+        )?;
+    }
     let mut e = caller.event(Action::SpaceCreated);
     e.space = Some(req.id);
     app.record(&conn, e)?;
@@ -2254,6 +2521,11 @@ async fn rekey(
         "UPDATE access SET wrapped = NULL WHERE space = ?1",
         [req.space.to_string()],
     )?;
+    // D-193: the members' other computers get the new key wrapped again (pending).
+    conn.execute(
+        "DELETE FROM key_access WHERE space = ?1",
+        [req.space.to_string()],
+    )?;
     for w in req.wraps.iter().filter(|w| w.space == req.space) {
         conn.execute(
             "UPDATE access SET wrapped = ?3 WHERE space = ?1 AND member = ?2",
@@ -2288,13 +2560,23 @@ async fn grants(
             .prepare("SELECT 1 FROM spaces WHERE id = ?1 AND org_wrapped IS NOT NULL")?
             .exists([w.space.to_string()])?;
         let can = has_key(&conn, w.space, caller.id)? || admin && org_copy;
-        let n = if can {
+        let n = if !can {
+            0
+        } else if let Some(k) = wrap_other(&conn, &w)? {
+            // D-193: another computer of a member who has the space.
+            if other_key(&conn, w.member, k)? && in_space(&conn, w.space, w.member)? {
+                conn.execute(
+                    "INSERT OR IGNORE INTO key_access(space, public, wrapped) VALUES (?1, ?2, ?3)",
+                    params![w.space.to_string(), k, w.wrapped],
+                )?
+            } else {
+                0
+            }
+        } else {
             conn.execute(
                 "UPDATE access SET wrapped = ?3 WHERE space = ?1 AND member = ?2 AND wrapped IS NULL",
                 params![w.space.to_string(), w.member.to_string(), w.wrapped],
             )?
-        } else {
-            0
         };
         if n == 0 {
             refused.push((w.space.to_string(), w.member.to_string()));
@@ -2331,12 +2613,18 @@ async fn admin_keys(
     }
     let mut refused = vec![];
     for w in req.wraps {
-        let ok = member(&conn, w.member)?
-            .is_some_and(|m| is_admin_role(&m.role) && m.revoked.is_none())
-            && conn.execute(
-                "INSERT OR IGNORE INTO admin_keys(member, wrapped) VALUES (?1, ?2)",
-                params![w.member.to_string(), w.wrapped],
-            )? == 1;
+        let admin =
+            member(&conn, w.member)?.is_some_and(|m| is_admin_role(&m.role) && m.revoked.is_none());
+        let ok = admin
+            && match wrap_other(&conn, &w)? {
+                Some(k) => keep_other(&conn, "key_admin", w.member, k, &w.wrapped)?,
+                None => {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO admin_keys(member, wrapped) VALUES (?1, ?2)",
+                        params![w.member.to_string(), w.wrapped],
+                    )? == 1
+                }
+            };
         if !ok {
             refused.push((String::new(), w.member.to_string()));
         }
@@ -2609,11 +2897,26 @@ async fn test_sending(
 // ---------- Members, invitations, roles, policy ----------
 
 /// Removes access rows; spaces whose key the member held are marked for re-encryption.
+/// Drops the copies kept for `member`'s other computers in `table` (D-193).
+fn drop_other(conn: &Connection, table: &str, member: MemberId) -> rusqlite::Result<()> {
+    conn.execute(
+        &format!(
+            "DELETE FROM {table} WHERE public IN (SELECT public FROM member_keys WHERE member = ?1)"
+        ),
+        [member.to_string()],
+    )?;
+    Ok(())
+}
+
 fn drop_access(conn: &Connection, member: MemberId, spaces: &[SpaceId]) -> rusqlite::Result<()> {
     for s in spaces {
         let held = has_key(conn, *s, member)?;
         conn.execute(
             "DELETE FROM access WHERE space = ?1 AND member = ?2",
+            [s.to_string(), member.to_string()],
+        )?;
+        conn.execute(
+            "DELETE FROM key_access WHERE space = ?1 AND public IN (SELECT public FROM member_keys WHERE member = ?2)",
             [s.to_string(), member.to_string()],
         )?;
         if held {
@@ -2658,12 +2961,14 @@ async fn update_member(
                 "DELETE FROM admin_keys WHERE member = ?1",
                 [m.id.to_string()],
             )?;
+            drop_other(&conn, "key_admin", m.id)?;
         }
         if m.role == SUPER_ADMIN && role != SUPER_ADMIN {
             conn.execute(
                 "DELETE FROM super_keys WHERE member = ?1",
                 [m.id.to_string()],
             )?;
+            drop_other(&conn, "key_super", m.id)?;
         }
         conn.execute(
             "UPDATE members SET role = ?2 WHERE id = ?1",
@@ -2774,6 +3079,18 @@ async fn revoke(
     }
     let spaces = spaces_of(&conn, id)?;
     drop_access(&conn, id, &spaces)?;
+    // D-193: the member's other computers go too (their copies with them).
+    for t in ["key_admin", "key_super"] {
+        drop_other(&conn, t, id)?;
+    }
+    conn.execute(
+        "DELETE FROM member_keys WHERE member = ?1",
+        [id.to_string()],
+    )?;
+    conn.execute(
+        "DELETE FROM join_groups WHERE member = ?1",
+        [id.to_string()],
+    )?;
     let mut e = caller.event(Action::Revoked);
     e.note = m.name.clone();
     app.record(&conn, e)?;
@@ -2815,6 +3132,7 @@ async fn transfer(
         "DELETE FROM super_keys WHERE member = ?1",
         [caller.id.to_string()],
     )?;
+    drop_other(&conn, "key_super", caller.id)?;
     let mut e = caller.event(Action::MemberChanged);
     e.note = format!("{}: Super Admin transferred", m.name);
     app.record(&conn, e)?;
@@ -2850,6 +3168,7 @@ async fn invite(
         {
             return Err(ApiErr::bad("Already a member."));
         }
+        let at = now();
         let made = create_invite(
             &conn,
             &app.cert,
@@ -2858,8 +3177,17 @@ async fn invite(
             &req.role,
             &req.spaces,
             Some(caller.id),
-            now(),
+            at,
             req.secret.as_ref(),
+        )?;
+        // Mockup 58a: how long the code works, groups to add the member to.
+        conn.execute(
+            "UPDATE invites SET expires = ?2, groups = ?3 WHERE id = ?1",
+            params![
+                made.0.to_string(),
+                invite_expiry(at, req.days, req.forever),
+                serde_json::to_string(&req.groups).expect("ids")
+            ],
         )?;
         let mut e = caller.event(Action::Invited);
         e.note = email.to_owned();
@@ -2874,6 +3202,92 @@ async fn invite(
             emailed: false,
         }));
     }
+    let emailed = mail_invite(&app, &caller, id, &req.address, &code).await;
+    Ok(Json(InviteReply { id, code, emailed }))
+}
+
+/// An admin's app added a new member to the groups their invitation named (mockup 58a).
+async fn groups_done(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<IdOnly>,
+) -> Res<PushReply> {
+    caller.can(Perm::Manage)?;
+    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    conn.execute(
+        "DELETE FROM join_groups WHERE member = ?1",
+        [req.id.to_string()],
+    )?;
+    Ok(Json(PushReply::default()))
+}
+
+/// When a code made at `at` stops working (mockup 58a): `days` (1 to 365, default 7) or never.
+fn invite_expiry(at: i64, days: Option<u32>, forever: bool) -> i64 {
+    if forever {
+        cleis_core::org::NO_EXPIRY
+    } else {
+        at + i64::from(days.unwrap_or(INVITE_DAYS as u32).clamp(1, 365)) * 86_400
+    }
+}
+
+/// "Add a device" (D-193, mockup 58d): a code that adds another computer to a member. The
+/// member makes it from the role Member up (Add, edit); for someone else, who manages members.
+async fn device_invite(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<cleis_core::org::DeviceInvite>,
+) -> Res<InviteReply> {
+    caller.full()?;
+    if crate::local::replaying().is_some() {
+        return Err(ApiErr::bad(
+            "Another computer joins a shared folder organization with its own invitation.",
+        ));
+    }
+    let (id, code) = {
+        let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(m) = member(&conn, req.member)?.filter(|m| m.revoked.is_none()) else {
+            return Err(ApiErr::not_found("No such member."));
+        };
+        if m.id == caller.id {
+            if !caller.role.can(Perm::Edit) {
+                return Err(ApiErr::forbidden(
+                    "Your role does not allow adding a computer.",
+                ));
+            }
+        } else {
+            caller.can(Perm::Manage)?;
+            if is_admin_role(&m.role) && !caller.role.can(Perm::Admins) {
+                return Err(ApiErr::forbidden(
+                    "Only a Super Admin adds a computer to an admin.",
+                ));
+            }
+        }
+        let at = now();
+        // No role: it stays out of the invitations listed (the member is in already).
+        let made = create_invite(
+            &conn,
+            &app.cert,
+            &m.name,
+            &m.email,
+            "",
+            &[],
+            Some(caller.id),
+            at,
+            None,
+        )?;
+        conn.execute(
+            "UPDATE invites SET expires = ?2, member = ?3 WHERE id = ?1",
+            params![
+                made.0.to_string(),
+                invite_expiry(at, req.days, req.forever),
+                m.id.to_string()
+            ],
+        )?;
+        let mut e = caller.event(Action::Invited);
+        e.note = format!("{}: another computer", m.name);
+        app.record(&conn, e)?;
+        made
+    };
     let emailed = mail_invite(&app, &caller, id, &req.address, &code).await;
     Ok(Json(InviteReply { id, code, emailed }))
 }
@@ -2894,7 +3308,7 @@ async fn mail_invite(
     let read = {
         let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
         let row = conn.query_row(
-            "SELECT email, role, spaces, expires FROM invites WHERE id = ?1",
+            "SELECT email, role, spaces, expires, member IS NOT NULL FROM invites WHERE id = ?1",
             [id.to_string()],
             |r| {
                 Ok((
@@ -2902,10 +3316,11 @@ async fn mail_invite(
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, i64>(3)?,
+                    r.get::<_, bool>(4)?,
                 ))
             },
         );
-        row.ok().map(|(email, role, spaces, expires)| {
+        row.ok().map(|(email, role, spaces, expires, device)| {
             let role = db::roles(&conn)
                 .into_iter()
                 .find(|r| r.id == role)
@@ -2913,10 +3328,10 @@ async fn mail_invite(
             let spaces =
                 serde_json::from_str::<Vec<serde_json::Value>>(&spaces).map_or(0, |v| v.len());
             let by = member(&conn, caller.id).ok().flatten().map(|m| m.name);
-            (email, role, spaces, expires, by)
+            (email, role, spaces, expires, by, device)
         })
     };
-    let Some((to, role, spaces, expires, by)) = read else {
+    let Some((to, role, spaces, expires, by, device)) = read else {
         return false;
     };
     let invite = crate::delivery::Invite {
@@ -2927,6 +3342,7 @@ async fn mail_invite(
         role,
         spaces,
         expires,
+        device,
     };
     let app = app.clone();
     tokio::task::spawn_blocking(move || app.deliver_invite(&to, &invite))
@@ -2964,15 +3380,23 @@ async fn renew_invite(
                 crate::local::invite_proof(&token).verifying_key().0,
             ),
         };
+        // A code that never expired keeps not expiring; the others start their days again.
+        let (created, expires): (i64, i64) = conn
+            .query_row(
+                "SELECT created, expires FROM invites WHERE id = ?1",
+                [req.id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| ApiErr::not_found("No such invitation."))?;
+        let until = if expires == cleis_core::org::NO_EXPIRY {
+            expires
+        } else {
+            t + (expires - created).max(86_400)
+        };
         if conn.execute(
             "UPDATE invites SET token_hash = ?2, created = ?3, expires = ?4, proof_key = ?5 WHERE id = ?1",
-            params![
-                req.id.to_string(),
-                &hash[..],
-                t,
-                t + INVITE_DAYS * 86_400,
-                &proof[..]
-            ],
+            params![req.id.to_string(), &hash[..], t, until, &proof[..]],
         )? != 1
         {
             return Err(ApiErr::not_found("No such invitation."));
@@ -3577,12 +4001,18 @@ async fn super_keys(
     }
     let mut refused = vec![];
     for w in req.wraps {
-        let ok = member(&conn, w.member)?
-            .is_some_and(|m| m.role == SUPER_ADMIN && m.revoked.is_none())
-            && conn.execute(
-                "INSERT OR IGNORE INTO super_keys(member, wrapped) VALUES (?1, ?2)",
-                params![w.member.to_string(), w.wrapped],
-            )? == 1;
+        let sup =
+            member(&conn, w.member)?.is_some_and(|m| m.role == SUPER_ADMIN && m.revoked.is_none());
+        let ok = sup
+            && match wrap_other(&conn, &w)? {
+                Some(k) => keep_other(&conn, "key_super", w.member, k, &w.wrapped)?,
+                None => {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO super_keys(member, wrapped) VALUES (?1, ?2)",
+                        params![w.member.to_string(), w.wrapped],
+                    )? == 1
+                }
+            };
         if !ok {
             refused.push((String::new(), w.member.to_string()));
         }

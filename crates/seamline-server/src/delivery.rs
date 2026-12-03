@@ -80,15 +80,46 @@ pub struct Invite {
     pub by: Option<String>,
     pub role: String,
     pub spaces: usize,
-    /// When the code stops working (Unix seconds).
+    /// When the code stops working (Unix seconds; `NO_EXPIRY`: never).
     pub expires: i64,
+    /// "Add a device" (D-193): another computer for a member already in.
+    pub device: bool,
 }
 
 impl Invite {
     fn title(&self) -> String {
+        if self.device {
+            return format!("Open {} on another computer", self.org);
+        }
         match &self.by {
             Some(n) if !n.trim().is_empty() => format!("{} invites you to {}", n.trim(), self.org),
             _ => format!("You are invited to {}", self.org),
+        }
+    }
+
+    /// "until <day>", or that it waits for its use.
+    fn until(&self) -> String {
+        if self.expires == cleis_core::org::NO_EXPIRY {
+            "until it is used or revoked".into()
+        } else {
+            format!("until {}", day(self.expires))
+        }
+    }
+
+    /// The sentence under the title.
+    fn intro(&self) -> String {
+        if self.device {
+            format!(
+                "{} keeps its passwords, contacts, calendar and pages in Cleis, end-to-end encrypted. This code adds another computer of yours, with your role and spaces.",
+                self.org
+            )
+        } else {
+            format!(
+                "{} keeps its passwords, contacts, calendar and pages in Cleis, end-to-end encrypted. You are invited as {}{}.",
+                self.org,
+                self.role,
+                self.access()
+            )
         }
     }
 
@@ -105,21 +136,18 @@ impl Invite {
 pub fn invite_text(i: &Invite) -> String {
     format!(
         "{}.\n\n\
-         {} keeps its passwords, contacts, calendar and pages in Cleis, end-to-end encrypted. \
-         You are invited as {}{}.\n\n\
+         {}\n\n\
          1. Install Cleis: {RELEASES}\n\
          2. Choose \"Join an organization\"\n\
          3. Enter:\n\
          Server: {}\n\
          Invitation code: {}\n\n\
-         The code works once, until {}.",
+         The code works once, {}.",
         i.title(),
-        i.org,
-        i.role,
-        i.access(),
+        i.intro(),
         i.address,
         i.code,
-        day(i.expires),
+        i.until(),
     )
 }
 
@@ -134,7 +162,7 @@ pub fn invite_html(i: &Invite) -> String {
     let body = format!(
         r#"<tr><td style="padding:24px">
 <div style="font-size:20px;font-weight:700;color:{INK}">{title}</div>
-<div style="font-size:13px;color:{MUTED};margin-top:6px;line-height:1.55">{org} keeps its passwords, contacts, calendar and pages in Cleis, end-to-end encrypted. You are invited as <b style="color:{INK}">{role}</b>{access}.</div>
+<div style="font-size:13px;color:{MUTED};margin-top:6px;line-height:1.55">{intro}</div>
 <div style="margin-top:18px;font-size:12px;font-weight:600;color:{MUTED}">In three steps</div>
 <ol style="margin:6px 0 0;padding-left:18px;font-size:13px;line-height:1.9;color:{INK}">
 <li>Install Cleis — <a href="https://{RELEASES}" style="color:{ACCENT}">{RELEASES}</a></li>
@@ -144,14 +172,12 @@ pub fn invite_html(i: &Invite) -> String {
 <tr><td style="padding:10px 14px;border-bottom:1px solid {RULE};font-size:12px;color:{MUTED};width:120px">Server</td><td style="padding:10px 14px;border-bottom:1px solid {RULE};font-family:{MONO};font-size:13px;color:{INK}">{address}</td></tr>
 <tr><td style="padding:10px 14px;font-size:12px;color:{MUTED}">Invitation code</td><td style="padding:10px 14px;font-family:{MONO};font-size:15px;font-weight:700;letter-spacing:1px;color:{INK}">{code}</td></tr>
 </table>
-<div style="font-size:12px;color:{MUTED};margin-top:10px">Works once, until <b style="color:{INK}">{until}</b>. The code also checks the server's key: nobody can sit in between.</div>
+<div style="font-size:12px;color:{MUTED};margin-top:10px">Works once, <b style="color:{INK}">{until}</b>. The code also checks the server's key: nobody can sit in between.</div>
 </td></tr>"#,
         title = esc(&i.title()),
-        org = esc(&i.org),
-        role = esc(&i.role),
-        access = esc(&i.access()),
+        intro = esc(&i.intro()),
         address = esc(&i.address),
-        until = day(i.expires),
+        until = esc(&i.until()),
     );
     frame(&i.org, &body)
 }
@@ -439,6 +465,7 @@ mod mail_tests {
             role: "Member".into(),
             spaces: 2,
             expires: 1_796_774_400, // 2026-12-09
+            device: false,
         };
         let t = invite_text(&i);
         assert!(t.starts_with("Lea Martin invites you to Example <Studio>."));
@@ -448,6 +475,18 @@ mod mail_tests {
         assert!(h.contains("Example &lt;Studio&gt;") && !h.contains("Example <Studio>"));
         assert!(h.contains("K7Q2-9MXA-4TRE-LB2C<br>WQ7N"));
         assert!(h.contains(", with access to 2 spaces"));
+        // D-193: a device code that never expires.
+        let d = Invite {
+            device: true,
+            expires: cleis_core::org::NO_EXPIRY,
+            ..i
+        };
+        let t = invite_text(&d);
+        assert!(
+            t.starts_with("Open Example <Studio> on another computer."),
+            "{t}"
+        );
+        assert!(t.contains("until it is used or revoked") && !t.contains("invited as"));
     }
 
     #[test]

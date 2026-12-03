@@ -111,6 +111,7 @@ fn copies_agree_and_rights_hold() {
             token_hash: sha256(&token),
             proof_key: invite_proof(&token).verifying_key().0,
         }),
+        ..Default::default()
     };
     let hugo_account = KeyPair::generate().unwrap();
     let hugo_sign = SigningKeyPair::generate().unwrap();
