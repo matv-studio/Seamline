@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod addresses;
 pub mod api;
 pub mod config;
 pub mod db;

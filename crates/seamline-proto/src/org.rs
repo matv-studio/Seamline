@@ -1055,6 +1055,41 @@ pub struct Hello {
     pub methods: Vec<Method>,
     #[serde(default)]
     pub providers: Vec<Provider>,
+    /// Mockup 62 (D-200): every `host:port` the server is reached at, as given by its admins;
+    /// the apps switch to one that answers with the same certificate. Empty before 0.3.8.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+}
+
+/// One address of the server as an admin sees it (mockup 62b): a network card read by the
+/// server (`card`: its name, `speed` in Mbit/s), or one added by hand.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerAddress {
+    /// An IP address or a name, without the port.
+    pub address: String,
+    #[serde(default)]
+    pub card: Option<String>,
+    #[serde(default)]
+    pub speed: Option<u32>,
+    /// Given to members' apps.
+    pub on: bool,
+    /// Added by hand (removable).
+    #[serde(default)]
+    pub added: bool,
+}
+
+/// The server's addresses (mockup 62b): those of its cards, those added, and the port.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerAddresses {
+    pub port: u16,
+    pub list: Vec<ServerAddress>,
+}
+
+/// What an admin changes (mockup 62b): the cards not given, the addresses added.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAddresses {
+    pub off: Vec<String>,
+    pub added: Vec<String>,
 }
 
 /// What the server sends with, as an admin sees it (mockup 57, D-187): secrets are never sent

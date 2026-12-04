@@ -75,6 +75,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/rotate", post(rotate))
         .route("/v1/sending", get(sending).post(set_sending))
         .route("/v1/server-update", get(update_status).post(update_server))
+        .route(
+            "/v1/addresses",
+            get(server_addresses).post(set_server_addresses),
+        )
         .route("/v1/sending/test", post(test_sending))
         .route("/v1/backup", get(backup))
         .route(
@@ -719,7 +723,8 @@ async fn health(State(app): State<Arc<App>>) -> Result<Json<serde_json::Value>, 
     Ok(Json(serde_json::json!({ "ok": true, "members": n })))
 }
 
-async fn hello(State(app): State<Arc<App>>) -> Json<Hello> {
+async fn hello(State(app): State<Arc<App>>, headers: axum::http::HeaderMap) -> Json<Hello> {
+    let port = crate::addresses::port_of(host_of(&headers));
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     Json(Hello {
         name: String::from_utf8(
@@ -740,7 +745,58 @@ async fn hello(State(app): State<Arc<App>>) -> Json<Hello> {
                 .collect()
         },
         providers: providers(&app),
+        addresses: crate::addresses::given(&app.config(), port),
     })
+}
+
+fn host_of(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::HOST)
+        .and_then(|h| h.to_str().ok())
+}
+
+/// Mockup 62b (D-200): the server's addresses, as its admins see them.
+async fn server_addresses(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    headers: axum::http::HeaderMap,
+) -> Res<ServerAddresses> {
+    caller.can(Perm::Admins)?;
+    let port = crate::addresses::port_of(host_of(&headers));
+    Ok(Json(crate::addresses::view(&app.config(), port)))
+}
+
+async fn set_server_addresses(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<SetAddresses>,
+) -> Res<ServerAddresses> {
+    caller.can(Perm::Admins)?;
+    if crate::local::replaying().is_some() {
+        return Err(ApiErr::bad("A shared folder has no address."));
+    }
+    let added: Vec<String> = req
+        .added
+        .iter()
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty())
+        .collect();
+    if added
+        .iter()
+        .any(|a| a.contains(['/', ' ', '@']) || a.len() > 253)
+    {
+        return Err(ApiErr::bad(
+            "An address is a name or an IP, with its port or not.",
+        ));
+    }
+    app.set_sending(|c| {
+        c.addresses.off = req.off.clone();
+        c.addresses.added = added;
+    })
+    .map_err(|e| ApiErr::bad(&e))?;
+    let port = crate::addresses::port_of(host_of(&headers));
+    Ok(Json(crate::addresses::view(&app.config(), port)))
 }
 
 /// Identity providers the apps may sign in with.

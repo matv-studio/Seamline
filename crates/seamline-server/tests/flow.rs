@@ -1993,3 +1993,54 @@ fn another_computer_of_a_member() {
         .unwrap();
     assert!(laptop.sign_in(None).is_err());
 }
+
+/// Mockup 62 (D-200): the server gives its addresses in `/v1/hello`; an admin switches a card
+/// off and adds a name, kept in `cleis-server.toml`.
+#[test]
+fn addresses_given_and_chosen() {
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let app = App::open(&dir).unwrap();
+    let srv = Server::start_app(app.clone(), dir);
+    let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let port: u16 = srv.addr.rsplit_once(':').unwrap().1.parse().unwrap();
+    let v: ServerAddresses = lea.client.get("/v1/addresses").unwrap();
+    assert_eq!(v.port, port);
+    let cards: Vec<String> = v.list.iter().map(|a| a.address.clone()).collect();
+    let body = serde_json::json!({"off": cards.first().cloned().into_iter().collect::<Vec<_>>(),
+        "added": ["vault.example-studio.lan"]});
+    let r = lea
+        .client
+        .send("POST", "/v1/addresses", Some(body.to_string().as_bytes()))
+        .unwrap();
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let hello: Hello = lea.client.get("/v1/hello").unwrap();
+    assert!(
+        hello
+            .addresses
+            .contains(&format!("vault.example-studio.lan:{port}"))
+    );
+    if let Some(c) = cards.first() {
+        assert!(!hello.addresses.contains(&format!("{c}:{port}")));
+    }
+    for c in cards.iter().skip(1) {
+        assert!(hello.addresses.contains(&format!("{c}:{port}")));
+    }
+    // A bad address is refused.
+    let r = lea
+        .client
+        .send(
+            "POST",
+            "/v1/addresses",
+            Some(br#"{"off":[],"added":["https://x y"]}"#),
+        )
+        .unwrap();
+    assert_eq!(r.status, 400);
+    let dir = srv.stop();
+    let app = App::open(&dir).unwrap();
+    assert_eq!(
+        app.config().addresses.added,
+        vec!["vault.example-studio.lan"]
+    );
+}

@@ -17,6 +17,17 @@ pub struct Config {
     pub sms: Option<Sms>,
     /// Sign-in with Google or Microsoft accounts (OpenID Connect), by provider name.
     pub oidc: Vec<Oidc>,
+    /// Mockup 62b (D-200): the addresses given to members' apps.
+    pub addresses: Addresses,
+}
+
+/// The cards' addresses are given unless listed in `off`; `added` are names (DNS) or addresses
+/// the server cannot see on itself (a router's public one), with or without their port.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Addresses {
+    pub off: Vec<String>,
+    pub added: Vec<String>,
 }
 
 impl Default for Config {
@@ -26,6 +37,7 @@ impl Default for Config {
             backups: Backups::default(),
             sms: None,
             oidc: vec![],
+            addresses: Addresses::default(),
         }
     }
 }
@@ -137,6 +149,8 @@ impl Config {
             "# Cleis server configuration (D-63). Restart the server after a change.\n\
              # listen: addresses to serve on (a VPN address, 0.0.0.0:8443 for every interface…).\n\
              # [backups]: automatic copies of the server file; dir relative to this folder.\n\
+             # [addresses]: given to members' apps (set from Settings › Server): off = cards'\n\
+             #   addresses not given, added = names or addresses with or without their port.\n\
              #\n\
              # Optional sections:\n\
              # [sms]   url = \"https://sms.example-gateway.com/send?to={{to}}\"  method = \"POST\"\n\
