@@ -411,8 +411,19 @@ fn organization_flow() {
     assert_eq!(ch.rows.len(), 1);
     assert_eq!(ch.rows[0].changed, 3000);
 
-    // Policy: verification code required. Hugo gets a set-up-only session until he sets it.
+    // Per member (04/12/2026): required of Hugo only once he is ticked.
     let mut policy = lea.state().policy;
+    policy.code_per_member = true;
+    let _: Policy = lea.client.call("/v1/policy", &policy).unwrap();
+    assert!(!hugo.sign_in(None).unwrap().setup_code);
+    policy.code_for.insert(hugo.state().me.id);
+    let _: Policy = lea.client.call("/v1/policy", &policy).unwrap();
+    assert!(hugo.sign_in(None).unwrap().setup_code);
+    assert!(!lea.sign_in(None).unwrap().setup_code, "not Lea");
+    policy.code_per_member = false;
+    policy.code_for.clear();
+
+    // Policy: verification code required. Hugo gets a set-up-only session until he sets it.
     policy.code_required = true;
     policy.detail = LogDetail::Everything;
     let _: Policy = lea.client.call("/v1/policy", &policy).unwrap();

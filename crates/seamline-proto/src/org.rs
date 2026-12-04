@@ -312,6 +312,9 @@ pub struct CodeStart {
 pub struct Policy {
     /// A verification code is required to sign in to the server.
     pub code_required: bool,
+    /// Per member (04/12/2026): the code is required of the members in `code_for` only.
+    pub code_per_member: bool,
+    pub code_for: BTreeSet<MemberId>,
     /// Days a device is remembered after a code (0: ask every time).
     pub remember_days: u32,
     pub methods: BTreeSet<Method>,
@@ -435,9 +438,16 @@ pub struct AccessCheck {
 }
 
 impl Policy {
+    /// Whether member `m` must give a code to sign in: everyone's rule, or theirs.
+    pub fn code_for_member(&self, m: MemberId) -> bool {
+        self.code_required || (self.code_per_member && self.code_for.contains(&m))
+    }
+
     /// Same sign-in and log rules (what `Perm::Rules` guards, D-67).
     pub fn same_rules(&self, o: &Policy) -> bool {
         self.code_required == o.code_required
+            && self.code_per_member == o.code_per_member
+            && self.code_for == o.code_for
             && self.remember_days == o.remember_days
             && self.methods == o.methods
             && self.record_activity == o.record_activity
@@ -451,6 +461,8 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             code_required: false,
+            code_per_member: false,
+            code_for: BTreeSet::new(),
             remember_days: 30,
             methods: [Method::AuthenticatorApp].into_iter().collect(),
             offline_days: 14,

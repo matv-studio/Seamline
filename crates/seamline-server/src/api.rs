@@ -1123,7 +1123,7 @@ async fn session(
         )?;
         remembered = Some(r);
     }
-    let setup_only = policy.code_required && m.factor.is_none();
+    let setup_only = policy.code_for_member(m.id) && m.factor.is_none();
     let token = random_token()?;
     conn.execute("DELETE FROM sessions WHERE expires < ?1", [t])?;
     conn.execute(
