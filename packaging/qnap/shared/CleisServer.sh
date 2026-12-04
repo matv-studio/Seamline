@@ -7,7 +7,9 @@ CONF=/etc/config/qpkg.conf
 QPKG_NAME="CleisServer"
 QPKG_ROOT=$(/sbin/getcfg $QPKG_NAME Install_Path -f ${CONF})
 VOLUME=$(/sbin/getcfg SHARE_DEF defVolMP -f /etc/config/def_share.info)
-DATA="${CLEIS_DATA:-$VOLUME/.cleis-server}"
+# 04/12/2026 (mockup 61a): the folder chosen in the Cleis app, kept in qpkg.conf (`Data`).
+CHOSEN=$(/sbin/getcfg $QPKG_NAME Data -f ${CONF})
+DATA="${CLEIS_DATA:-${CHOSEN:-$VOLUME/.cleis-server}}"
 PID=/var/run/cleis-server.pid
 LOG="$DATA/cleis-server.log"
 export QNAP_QPKG=$QPKG_NAME
