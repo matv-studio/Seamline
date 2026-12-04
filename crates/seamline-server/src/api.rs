@@ -74,6 +74,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/recovery", post(recovery))
         .route("/v1/rotate", post(rotate))
         .route("/v1/sending", get(sending).post(set_sending))
+        .route("/v1/server-update", get(update_status).post(update_server))
         .route("/v1/sending/test", post(test_sending))
         .route("/v1/backup", get(backup))
         .route(
@@ -3920,4 +3921,38 @@ async fn super_keys(
         seq: db::seq(&conn)?,
         refused,
     }))
+}
+
+/// Mockup 60a (D-197): the server updated by itself, at a Super Admin's request.
+#[derive(serde::Deserialize)]
+struct UpdateAsk {
+    version: String,
+}
+
+async fn update_server(
+    caller: Caller,
+    Json(req): Json<UpdateAsk>,
+) -> Res<crate::selfupdate::Status> {
+    caller.can(Perm::Admins)?;
+    if crate::local::replaying().is_some() {
+        return Err(ApiErr::bad("A shared folder has no server to update."));
+    }
+    let v = req.version.trim().trim_start_matches('v').to_owned();
+    if v.is_empty()
+        || !v
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return Err(ApiErr::bad("Which version?"));
+    }
+    if crate::selfupdate::status().state == "downloading" {
+        return Ok(Json(crate::selfupdate::status()));
+    }
+    crate::selfupdate::start(v, crate::selfupdate::api());
+    Ok(Json(crate::selfupdate::status()))
+}
+
+async fn update_status(caller: Caller) -> Res<crate::selfupdate::Status> {
+    caller.can(Perm::Admins)?;
+    Ok(Json(crate::selfupdate::status()))
 }

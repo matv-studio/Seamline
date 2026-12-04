@@ -13,6 +13,7 @@ pub mod db;
 pub mod delivery;
 pub mod local;
 pub mod oidc;
+pub mod selfupdate;
 pub mod tls;
 
 use axum::http::StatusCode;

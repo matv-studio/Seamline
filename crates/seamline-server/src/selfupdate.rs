@@ -1,0 +1,343 @@
+//! The server updated by itself (mockup 60a, D-197): a Super Admin asks for a version; the
+//! server reads that release on GitHub, checks the server archive against `SHA256SUMS`, takes
+//! out the file meant for this machine, puts it in its own place and starts again.
+//!
+//! - QNAP: the package (`qnap/CleisServer_<v>_<arch>.qpkg`) is installed the way App Center
+//!   does, in a process of its own (it stops this server and starts the new one).
+//! - Linux, macOS: the program is replaced (written beside, then renamed over) and run again in
+//!   this process (`exec`), with the same arguments.
+//! - Windows: the running program renamed aside, the new one put in its place, the service
+//!   restarted by a process of its own.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Where GitHub's API and downloads are read (a test serves its own).
+pub const GITHUB_API: &str = "https://api.github.com/repos/matv-studio/Cleis";
+
+/// What the update is doing, read by `GET /v1/server-update`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Status {
+    /// `idle`, `downloading`, `restarting` or `failed`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+pub static STATUS: Mutex<Option<Status>> = Mutex::new(None);
+
+/// Another place to read GitHub from (tests: never the network).
+static API: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn set_api(url: Option<String>) {
+    if let Ok(mut a) = API.lock() {
+        *a = url;
+    }
+}
+
+pub fn api() -> String {
+    API.lock()
+        .ok()
+        .and_then(|a| a.clone())
+        .unwrap_or_else(|| GITHUB_API.to_owned())
+}
+
+pub fn status() -> Status {
+    STATUS
+        .lock()
+        .ok()
+        .and_then(|s| s.clone())
+        .unwrap_or(Status {
+            state: "idle".into(),
+            ..Default::default()
+        })
+}
+
+fn set(state: &str, version: &str, error: Option<String>) {
+    if let Ok(mut s) = STATUS.lock() {
+        *s = Some(Status {
+            state: state.into(),
+            version: version.into(),
+            error,
+        });
+    }
+}
+
+/// The folder of the archive this machine's file is in, and the file.
+pub fn entry_for(os: &str, arch: &str, qnap: bool) -> Result<String, String> {
+    let qarch = match arch {
+        "x86_64" => "x86_64",
+        "aarch64" => "arm_64",
+        other => return Err(format!("No Cleis Server for this processor ({other})")),
+    };
+    Ok(match (os, qnap) {
+        ("linux", true) => format!("qnap/_{qarch}.qpkg"),
+        ("linux", false) if arch == "x86_64" => "linux-x64/cleis-server".into(),
+        ("linux", false) => "linux-arm64/cleis-server".into(),
+        ("macos", _) if arch == "x86_64" => "macos-x64/cleis-server".into(),
+        ("macos", _) => "macos-arm64/cleis-server".into(),
+        ("windows", _) if arch == "x86_64" => "windows-x64/cleis-server.exe".into(),
+        _ => return Err(format!("No Cleis Server for {os} on {arch}")),
+    })
+}
+
+/// The line of `name` in `SHA256SUMS` (`<hex>  <name>`).
+pub fn sum_of(sums: &str, name: &str) -> Option<String> {
+    sums.lines().find_map(|l| {
+        let (h, n) = l.trim().split_once(char::is_whitespace)?;
+        (n.trim().trim_start_matches('*') == name).then(|| h.to_lowercase())
+    })
+}
+
+/// The file of the archive that ends as `wanted` says (its first folder is the archive's name;
+/// a QNAP package ends with `_<arch>.qpkg`).
+pub fn find_in_zip(bytes: &[u8], wanted: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let (dir, end) = wanted.split_once('/').unwrap_or(("", wanted));
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).map_err(|e| e.to_string())?;
+        let name = f.name().map_err(|e| e.to_string())?.into_owned();
+        let mut parts = name.splitn(2, '/');
+        let _top = parts.next();
+        let rest = parts.next().unwrap_or_default();
+        let ok = match rest.split_once('/') {
+            Some((d, file)) => {
+                d == dir && (file == end || (end.starts_with('_') && file.ends_with(end)))
+            }
+            None => false,
+        };
+        if ok {
+            let mut out = Vec::new();
+            f.read_to_end(&mut out).map_err(|e| e.to_string())?;
+            return Ok(out);
+        }
+    }
+    Err(format!("{wanted} is not in the server archive"))
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(300)))
+        .build()
+        .into()
+}
+
+fn get(url: &str) -> Result<Vec<u8>, String> {
+    let mut r = agent()
+        .get(url)
+        .header(
+            "User-Agent",
+            concat!("cleis-server/", env!("CARGO_PKG_VERSION")),
+        )
+        .header("Accept", "application/octet-stream, application/json")
+        .call()
+        .map_err(|e| format!("GitHub: {e}"))?;
+    r.body_mut()
+        .with_config()
+        .limit(200 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| e.to_string())
+}
+
+#[derive(serde::Deserialize)]
+struct Release {
+    assets: Vec<Asset>,
+}
+#[derive(serde::Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// Downloads `version`, checks it, puts it in place. Returns what restarts the server.
+pub fn fetch_and_stage(api: &str, version: &str) -> Result<Restart, String> {
+    let tag = format!("v{}", version.trim_start_matches('v'));
+    let rel: Release = serde_json::from_slice(&get(&format!("{api}/releases/tags/{tag}"))?)
+        .map_err(|_| format!("No published version {tag} on GitHub"))?;
+    let url = |pick: &dyn Fn(&str) -> bool| {
+        rel.assets
+            .iter()
+            .find(|a| pick(&a.name))
+            .map(|a| (a.name.clone(), a.browser_download_url.clone()))
+    };
+    let (_, sums_url) = url(&|n| n == "SHA256SUMS").ok_or("SHA256SUMS missing")?;
+    let (zip_name, zip_url) = url(&|n| n.starts_with("Cleis-Server-") && n.ends_with(".zip"))
+        .ok_or("The server archive is missing from this version")?;
+    let sums = String::from_utf8_lossy(&get(&sums_url)?).into_owned();
+    let bytes = get(&zip_url)?;
+    let want = sum_of(&sums, &zip_name).ok_or("The archive is not in SHA256SUMS")?;
+    if cleis_crypto::hex(&cleis_crypto::sha256(&bytes)) != want {
+        return Err("The archive does not match SHA256SUMS: not installed".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let qnap = exe.to_string_lossy().contains("/.qpkg/");
+    let entry = entry_for(std::env::consts::OS, std::env::consts::ARCH, qnap)?;
+    let file = find_in_zip(&bytes, &entry)?;
+    stage(&exe, &file, qnap)
+}
+
+/// How the new version starts.
+pub enum Restart {
+    /// QNAP: a package installed by a process of its own.
+    Package(PathBuf),
+    /// The program replaced: run again.
+    Exec(PathBuf),
+    /// Windows: the service restarted by a process of its own.
+    Service,
+}
+
+fn stage(exe: &Path, file: &[u8], qnap: bool) -> Result<Restart, String> {
+    let dir = exe.parent().ok_or("No folder")?;
+    if qnap {
+        let tmp = std::env::temp_dir().join("cleis-update");
+        std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+        let pkg = tmp.join("CleisServer.qpkg");
+        std::fs::write(&pkg, file).map_err(|e| e.to_string())?;
+        return Ok(Restart::Package(pkg));
+    }
+    let new = dir.join(".cleis-server.new");
+    std::fs::write(&new, file).map_err(|e| {
+        format!("The server cannot write beside its program ({e}): update it over SSH")
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+        std::fs::rename(&new, exe).map_err(|e| e.to_string())?;
+        Ok(Restart::Exec(exe.to_path_buf()))
+    }
+    #[cfg(windows)]
+    {
+        let old = exe.with_extension("old.exe");
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(exe, &old).map_err(|e| e.to_string())?;
+        std::fs::rename(&new, exe).map_err(|e| e.to_string())?;
+        Ok(Restart::Service)
+    }
+}
+
+/// Starts the new version (this process ends, or is replaced).
+pub fn restart(r: Restart) {
+    match r {
+        Restart::Package(pkg) => {
+            let script = format!(
+                "sleep 2; sh '{}' > '{}' 2>&1",
+                pkg.display(),
+                pkg.with_extension("log").display()
+            );
+            let _ = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("nohup sh -c \"{script}\" >/dev/null 2>&1 &"))
+                .spawn();
+        }
+        Restart::Exec(exe) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                let args: Vec<String> = std::env::args().skip(1).collect();
+                let e = std::process::Command::new(exe).args(args).exec();
+                eprintln!("cleis-server: could not start the new version: {e}");
+                std::process::exit(1);
+            }
+            #[cfg(not(unix))]
+            let _ = exe;
+        }
+        Restart::Service => {
+            let _ = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    "Start-Sleep 2; Restart-Service CleisServer",
+                ])
+                .spawn();
+        }
+    }
+}
+
+/// The whole update, in the background: what it does is kept in `STATUS`.
+pub fn start(version: String, api: String) {
+    set("downloading", &version, None);
+    std::thread::spawn(move || match fetch_and_stage(&api, &version) {
+        Ok(r) => {
+            set("restarting", &version, None);
+            // The app's request answered and the status read once more.
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            restart(r);
+        }
+        Err(e) => set("failed", &version, Some(e)),
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_by_machine_and_sums() {
+        assert_eq!(
+            entry_for("linux", "x86_64", false).unwrap(),
+            "linux-x64/cleis-server"
+        );
+        assert_eq!(
+            entry_for("linux", "aarch64", true).unwrap(),
+            "qnap/_arm_64.qpkg"
+        );
+        assert_eq!(
+            entry_for("macos", "aarch64", false).unwrap(),
+            "macos-arm64/cleis-server"
+        );
+        assert_eq!(
+            entry_for("windows", "x86_64", false).unwrap(),
+            "windows-x64/cleis-server.exe"
+        );
+        assert!(entry_for("linux", "arm", false).is_err());
+        let sums = "ABC123  Cleis-Server-0.3.8-1234.zip\ndef  Cleis-0.3.8-windows-x64-setup.exe\n";
+        assert_eq!(
+            sum_of(sums, "Cleis-Server-0.3.8-1234.zip").as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(sum_of(sums, "nothing"), None);
+    }
+
+    #[test]
+    fn file_found_in_the_archive() {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let o: zip::write::SimpleFileOptions = Default::default();
+            for (n, b) in [
+                (
+                    "Cleis-Server-0.3.8-1/linux-x64/cleis-server",
+                    b"x64".as_slice(),
+                ),
+                (
+                    "Cleis-Server-0.3.8-1/qnap/CleisServer_0.3.8_x86_64.qpkg",
+                    b"qpkg",
+                ),
+                (
+                    "Cleis-Server-0.3.8-1/qnap/CleisServer_0.3.8_arm_64.qpkg",
+                    b"qpkg-arm",
+                ),
+            ] {
+                z.start_file(n, o).unwrap();
+                z.write_all(b).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let bytes = buf.into_inner();
+        assert_eq!(
+            find_in_zip(&bytes, "linux-x64/cleis-server").unwrap(),
+            b"x64"
+        );
+        assert_eq!(
+            find_in_zip(&bytes, "qnap/_arm_64.qpkg").unwrap(),
+            b"qpkg-arm"
+        );
+        assert!(find_in_zip(&bytes, "macos-arm64/cleis-server").is_err());
+    }
+}
