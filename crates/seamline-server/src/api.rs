@@ -3081,6 +3081,24 @@ async fn update_member(
             notes.push("spaces".into());
         }
     }
+    // 07/12/2026: the member's photo, set by an administrator (an Admin does not change
+    // another administrator's: the hierarchy holds, as for roles).
+    if let Some(photo) = &req.photo {
+        if is_admin_role(&m.role) && m.id != caller.id && !caller.role.can(Perm::Admins) {
+            return Err(ApiErr::forbidden(
+                "Only a Super Admin changes an administrator's photo.",
+            ));
+        }
+        let key = format!("photo:{}", m.id);
+        if photo.is_empty() {
+            db::meta_del(&tx, &key)?;
+        } else if !photo.starts_with("data:image/") || photo.len() > PHOTO_MAX {
+            return Err(ApiErr::bad("The photo is too large."));
+        } else {
+            db::meta_set_json(&tx, &key, photo)?;
+        }
+        notes.push("photo".into());
+    }
     // D-101 (mockup 46f): rights in a space, below the role; administrators have them all.
     if let Some(limits) = &req.limits
         && !is_admin_role(&m.role)

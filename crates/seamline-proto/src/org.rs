@@ -1356,6 +1356,10 @@ pub struct MemberChange {
     /// D-101 (mockup 46f): what the member may not do in these spaces, below the role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<BTreeMap<SpaceId, SpaceLimit>>,
+    /// 07/12/2026: the member's photo set by an administrator (`data:image/…`; `Some("")` takes
+    /// it away), as the member's own in Settings › Profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
 }
 
 /// What a member may not do in one space although the role allows it (D-101, mockup 46f): a

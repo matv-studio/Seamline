@@ -2260,5 +2260,32 @@ fn reserved_space_owner() {
         )
         .unwrap();
     assert_eq!(view(&lea).owner, None);
+    // 07/12/2026: an administrator gives a member a photo; an Admin may not change a Super
+    // Admin's (Noa is an Admin now, Lea still a Super Admin); a Super Admin may.
+    let photo = "data:image/jpeg;base64,/9j/AAAA".to_owned();
+    let set = |p: &Person, m: MemberId, photo: &str| {
+        p.client.call::<_, MemberView>(
+            "/v1/members",
+            &MemberChange {
+                member: m,
+                photo: Some(photo.into()),
+                ..Default::default()
+            },
+        )
+    };
+    let e = set(&noa, lea.member, &photo).unwrap_err();
+    assert_eq!(e.code(), Some("forbidden"));
+    let v = set(&lea, tom.member, &photo).unwrap();
+    assert_eq!(v.photo.as_deref(), Some(photo.as_str()));
+    let shown = |p: &Person, m: MemberId| {
+        p.state()
+            .members
+            .iter()
+            .find(|x| x.id == m)
+            .and_then(|x| x.photo.clone())
+    };
+    assert_eq!(shown(&tom, tom.member), Some(photo.clone()));
+    set(&lea, tom.member, "").unwrap();
+    assert_eq!(shown(&lea, tom.member), None);
     srv.stop();
 }
