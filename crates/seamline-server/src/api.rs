@@ -48,6 +48,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/admin-keys", post(admin_keys))
         .route("/v1/super-keys", post(super_keys))
         .route("/v1/spaces/reserve", post(reserve))
+        .route("/v1/spaces/escrow", post(escrow))
         .route("/v1/members", post(update_member))
         .route("/v1/members/revoke", post(revoke))
         .route("/v1/members/transfer", post(transfer))
@@ -630,14 +631,41 @@ fn is_reserved(conn: &Connection, s: SpaceId) -> rusqlite::Result<bool> {
         .exists([s.to_string()])
 }
 
-/// A reserved space is changed by a Super Admin only (D-61).
+/// The owner of a reserved space (D-207): the Super Admin who made or reserved it, while still
+/// a Super Admin with access to it. `None`: every Super Admin has the rights.
+fn owner_of(conn: &Connection, s: SpaceId) -> rusqlite::Result<Option<MemberId>> {
+    let owner: Option<String> = conn
+        .query_row(
+            "SELECT owner FROM spaces WHERE id = ?1 AND reserved = 1",
+            [s.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(id) = owner.and_then(|o| o.parse().ok()).map(MemberId) else {
+        return Ok(None);
+    };
+    let still = member(conn, id)?.is_some_and(|m| m.revoked.is_none() && m.role == SUPER_ADMIN)
+        && in_space(conn, s, id)?;
+    Ok(still.then_some(id))
+}
+
+/// A reserved space is changed by a Super Admin only (D-61), and only by its owner while it
+/// has one (D-207: another Super Admin cannot add themselves to it).
 fn guard_reserved(conn: &Connection, caller: &Caller, s: SpaceId) -> Result<(), ApiErr> {
-    if is_reserved(conn, s)? && !caller.role.can(Perm::Admins) {
-        Err(ApiErr::forbidden(
+    if !is_reserved(conn, s)? {
+        return Ok(());
+    }
+    if !caller.role.can(Perm::Admins) {
+        return Err(ApiErr::forbidden(
             "This space is reserved to its members and the Super Admins.",
-        ))
-    } else {
-        Ok(())
+        ));
+    }
+    match owner_of(conn, s)? {
+        Some(o) if o != caller.id => Err(ApiErr::forbidden(
+            "This reserved space belongs to another Super Admin.",
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -2102,6 +2130,14 @@ async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<cleis_core::o
                 }
             }
         }
+        let escrow: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT super_wrapped FROM spaces WHERE id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
         let items: u32 = conn.query_row(
             "SELECT count(*) FROM records WHERE space = ?1 AND deleted IS NULL",
             [&id],
@@ -2126,6 +2162,16 @@ async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<cleis_core::o
             items,
             needs_rekey: manage && needs_rekey != 0,
             reserved,
+            owner: if reserved {
+                owner_of(&conn, sid)?
+            } else {
+                None
+            },
+            escrowed: reserved && escrow.is_some(),
+            // D-207: the copy for the Super Admin key, once the space has no owner.
+            escrow: escrow.filter(|_| {
+                reserved && see_reserved && owner_of(&conn, sid).ok().flatten().is_none()
+            }),
         });
     }
     // Members' space lists name only the spaces this caller sees.
@@ -2486,8 +2532,8 @@ async fn create_space(
     }
     let tx = conn.unchecked_transaction()?;
     conn.execute(
-        "INSERT INTO spaces(id, sealed, mode, key_gen, org_wrapped, recovery_wrapped, created, reserved) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7)",
-        params![req.id.to_string(), req.sealed, mode_str(req.mode), req.org_wrapped, req.recovery_wrapped, now(), req.reserved],
+        "INSERT INTO spaces(id, sealed, mode, key_gen, org_wrapped, recovery_wrapped, created, reserved, owner) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8)",
+        params![req.id.to_string(), req.sealed, mode_str(req.mode), req.org_wrapped, req.recovery_wrapped, now(), req.reserved, req.reserved.then(|| caller.id.to_string())],
     )?;
     // D-193: made on another computer of the member, the key is wrapped to that computer; the
     // member's first key gets its copy as a pending grant.
@@ -2564,7 +2610,7 @@ async fn rekey(
         [req.space.to_string()],
     )?;
     conn.execute(
-        "UPDATE spaces SET sealed = ?2, mode = ?3, key_gen = ?4, org_wrapped = ?5, recovery_wrapped = ?6, needs_rekey = 0 WHERE id = ?1",
+        "UPDATE spaces SET sealed = ?2, mode = ?3, key_gen = ?4, org_wrapped = ?5, recovery_wrapped = ?6, needs_rekey = 0, super_wrapped = NULL WHERE id = ?1",
         params![req.space.to_string(), req.sealed, mode_str(req.mode), req.key_gen, req.org_wrapped, req.recovery_wrapped],
     )?;
     conn.execute(
@@ -2609,7 +2655,15 @@ async fn grants(
         let org_copy = conn
             .prepare("SELECT 1 FROM spaces WHERE id = ?1 AND org_wrapped IS NOT NULL")?
             .exists([w.space.to_string()])?;
-        let can = has_key(&conn, w.space, caller.id)? || admin && org_copy;
+        // D-207: a Super Admin opens an ownerless reserved space through its copy for the
+        // Super Admin key.
+        let escrowed = caller.role.can(Perm::Admins)
+            && is_reserved(&conn, w.space)?
+            && owner_of(&conn, w.space)?.is_none()
+            && conn
+                .prepare("SELECT 1 FROM spaces WHERE id = ?1 AND super_wrapped IS NOT NULL")?
+                .exists([w.space.to_string()])?;
+        let can = has_key(&conn, w.space, caller.id)? || admin && org_copy || escrowed;
         let n = if !can {
             0
         } else if let Some(k) = wrap_other(&conn, &w)? {
@@ -2931,6 +2985,11 @@ fn drop_access(conn: &Connection, member: MemberId, spaces: &[SpaceId]) -> rusql
                 [s.to_string()],
             )?;
         }
+        // D-207: an owner who leaves the space leaves it to every Super Admin.
+        conn.execute(
+            "UPDATE spaces SET owner = NULL WHERE id = ?1 AND owner = ?2",
+            [s.to_string(), member.to_string()],
+        )?;
     }
     Ok(())
 }
@@ -2975,6 +3034,11 @@ async fn update_member(
                 [m.id.to_string()],
             )?;
             drop_other(&conn, "key_super", m.id)?;
+            // D-207: their reserved spaces go to every Super Admin.
+            conn.execute(
+                "UPDATE spaces SET owner = NULL WHERE owner = ?1",
+                [m.id.to_string()],
+            )?;
         }
         conn.execute(
             "UPDATE members SET role = ?2 WHERE id = ?1",
@@ -2983,6 +3047,12 @@ async fn update_member(
         notes.push(format!("role {}", r.name));
     }
     if let Some(spaces) = &req.spaces {
+        // D-207: an Admin does not change a Super Admin's spaces (the hierarchy holds).
+        if m.role == SUPER_ADMIN && m.id != caller.id && !caller.role.can(Perm::Admins) {
+            return Err(ApiErr::forbidden(
+                "Only a Super Admin changes a Super Admin.",
+            ));
+        }
         let now_in: BTreeSet<SpaceId> = spaces_of(&conn, m.id)?.into_iter().collect();
         let mut want: BTreeSet<SpaceId> = spaces.iter().copied().collect();
         // Reserved spaces this caller cannot see stay as they are (D-61).
@@ -2993,6 +3063,7 @@ async fn update_member(
                 }
             }
         }
+
         for s in now_in.symmetric_difference(&want) {
             guard_reserved(&conn, &caller, *s)?;
         }
@@ -3139,6 +3210,11 @@ async fn transfer(
         [caller.id.to_string()],
     )?;
     drop_other(&conn, "key_super", caller.id)?;
+    // D-207: their reserved spaces go to every Super Admin.
+    conn.execute(
+        "UPDATE spaces SET owner = NULL WHERE owner = ?1",
+        [caller.id.to_string()],
+    )?;
     let mut e = caller.event(Action::MemberChanged);
     e.note = format!("{}: Super Admin transferred", m.name);
     app.record(&conn, e)?;
@@ -3912,9 +3988,19 @@ async fn reserve(
     if req.reserved && (mode != "end_to_end" || org_wrapped.is_some()) {
         return Err(ApiErr::bad("Re-encrypt it end-to-end first."));
     }
+    // D-207: released by its owner only (or any Super Admin once it has none); reserved, it
+    // becomes the caller's.
+    guard_reserved(&conn, &caller, req.id)?;
+    if req.reserved && !in_space(&conn, req.id, caller.id)? {
+        return Err(ApiErr::bad("Be a member of the space to reserve it."));
+    }
     conn.execute(
-        "UPDATE spaces SET reserved = ?2 WHERE id = ?1",
-        params![req.id.to_string(), req.reserved],
+        "UPDATE spaces SET reserved = ?2, owner = ?3, super_wrapped = NULL WHERE id = ?1",
+        params![
+            req.id.to_string(),
+            req.reserved,
+            req.reserved.then(|| caller.id.to_string())
+        ],
     )?;
     let mut e = caller.event(Action::SpaceReserved);
     e.space = Some(req.id);
@@ -3925,6 +4011,33 @@ async fn reserve(
     }
     .into();
     app.record(&conn, e)?;
+    Ok(Json(PushReply {
+        seq: db::seq(&conn)?,
+        refused: vec![],
+    }))
+}
+
+/// D-207: a holder of a reserved space's key leaves its copy for the Super Admin key, given to
+/// the Super Admins only once the space has no owner any more.
+async fn escrow(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<cleis_core::org::Escrow>,
+) -> Res<PushReply> {
+    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_reserved(&conn, req.space)? {
+        return Err(ApiErr::bad("Only a reserved space has this copy."));
+    }
+    if !has_key(&conn, req.space, caller.id)? {
+        return Err(ApiErr::forbidden("You do not hold this space's key."));
+    }
+    if key_gen(&conn, req.space)? != Some(req.key_gen) {
+        return Err(ApiErr::bad("The space changed meanwhile; try again."));
+    }
+    conn.execute(
+        "UPDATE spaces SET super_wrapped = ?2 WHERE id = ?1",
+        params![req.space.to_string(), req.wrapped],
+    )?;
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused: vec![],

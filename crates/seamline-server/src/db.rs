@@ -94,6 +94,10 @@ pub fn configure(conn: &Connection) -> rusqlite::Result<()> {
         ("invites", "member", "TEXT"),
         ("invites", "groups", "TEXT"),
         ("sessions", "public", "BLOB"),
+        // Reserved spaces (D-207): their owner, and the key's copy for the Super Admin key,
+        // given only once the space has no owner any more.
+        ("spaces", "owner", "TEXT"),
+        ("spaces", "super_wrapped", "BLOB"),
     ] {
         let has: bool = conn
             .prepare(&format!(
@@ -102,6 +106,13 @@ pub fn configure(conn: &Connection) -> rusqlite::Result<()> {
             .exists([col])?;
         if !has {
             conn.execute_batch(&format!("ALTER TABLE {t} ADD COLUMN {col} {def}"))?;
+            // The reserved spaces made before D-207: their maker, who gave the space to
+            // themselves when making it, owns them.
+            if (t, col) == ("spaces", "owner") {
+                conn.execute_batch(
+                    "UPDATE spaces SET owner = (SELECT a.member FROM access a WHERE a.space = spaces.id AND a.granted_by = a.member LIMIT 1) WHERE reserved = 1",
+                )?;
+            }
         }
     }
     conn.execute_batch(

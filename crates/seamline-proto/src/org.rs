@@ -938,6 +938,32 @@ pub struct SpaceView {
     /// other admins.
     #[serde(default)]
     pub reserved: bool,
+    /// D-207: the Super Admin who owns a reserved space (made or reserved it), while they are
+    /// still a Super Admin in it; `None`: every Super Admin has the rights.
+    #[serde(default)]
+    pub owner: Option<MemberId>,
+    /// The key's copy for the Super Admin key is kept (its holders send one when missing).
+    #[serde(default)]
+    pub escrowed: bool,
+    /// Super Admins, once a reserved space has no owner: the key's copy for the Super Admin key.
+    #[serde(with = "b64::opt", default)]
+    pub escrow: Option<Vec<u8>>,
+}
+
+/// D-207: the space key of a reserved space wrapped for the Super Admin key.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Escrow {
+    pub space: SpaceId,
+    pub key_gen: u32,
+    #[serde(with = "b64")]
+    pub wrapped: Vec<u8>,
+}
+
+/// The context of a reserved space's key wrapped for the Super Admin key (D-207).
+pub fn escrow_context(space: SpaceId) -> Vec<u8> {
+    let mut c = b"cleis/escrow/".to_vec();
+    c.extend_from_slice(space.0.as_bytes());
+    c
 }
 
 /// A member who was given a space but has no wrapped key for it yet: any app that holds the key

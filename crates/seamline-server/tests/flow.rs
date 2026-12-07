@@ -2044,3 +2044,221 @@ fn addresses_given_and_chosen() {
         vec!["vault.example-studio.lan"]
     );
 }
+
+/// D-207: a reserved space belongs to the Super Admin who made it. Another Super Admin neither
+/// adds themselves nor changes its members; the owner gives it to whoever they want, other
+/// Super Admins included. Once the owner leaves it, every Super Admin has the rights back and
+/// opens it through its copy for the Super Admin key. An Admin never changes a Super Admin.
+#[test]
+fn reserved_space_owner() {
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let srv = Server::start(dir);
+    let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let inv = |p: &Person, email: &str, role: &str| -> InviteReply {
+        p.client
+            .call(
+                "/v1/invites",
+                &NewInvite {
+                    name: "X".into(),
+                    email: email.into(),
+                    role: role.into(),
+                    spaces: vec![],
+                    address: String::new(),
+                    secret: None,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    let c = inv(&lea, "noa@example-studio.com", SUPER_ADMIN);
+    let mut noa = join(&srv.addr, &c.code, "Noa", "noa@example-studio.com").unwrap();
+    noa.sign_in(None).unwrap();
+    let c = inv(&lea, "tom@example-studio.com", ADMIN);
+    let mut tom = join(&srv.addr, &c.code, "Tom", "tom@example-studio.com").unwrap();
+    tom.sign_in(None).unwrap();
+    // The Super Admin key (the test holds it for every Super Admin).
+    let sk = KeyPair::generate().unwrap();
+    let _: PushReply = lea
+        .client
+        .call(
+            "/v1/super-keys",
+            &SuperKeys {
+                wraps: vec![],
+                super_public: Some(sk.public().0.to_vec()),
+            },
+        )
+        .unwrap();
+
+    let acc = SpaceId::new();
+    let k_acc = SymmetricKey::generate().unwrap();
+    let _: PushReply = lea
+        .client
+        .call(
+            "/v1/spaces",
+            &NewSpace {
+                id: acc,
+                sealed: seal(&k_acc, b"space", b"Accounting").unwrap(),
+                mode: SpaceMode::EndToEnd,
+                reserved: true,
+                wrapped: wrap_key(&lea.account.public(), &k_acc, acc.0.as_bytes()).unwrap(),
+                org_wrapped: None,
+                recovery_wrapped: None,
+            },
+        )
+        .unwrap();
+    let view = |p: &Person| p.state().spaces.into_iter().find(|s| s.id == acc).unwrap();
+    assert_eq!(view(&lea).owner, Some(lea.member));
+    assert_eq!(
+        view(&noa).owner,
+        Some(lea.member),
+        "seen by the other Super Admin"
+    );
+    let spaces = |p: &Person, who: MemberId, list: Vec<SpaceId>| {
+        p.client.call::<_, MemberView>(
+            "/v1/members",
+            &MemberChange {
+                member: who,
+                spaces: Some(list),
+                ..Default::default()
+            },
+        )
+    };
+    // Noa cannot add herself, nor give it to Tom.
+    for who in [noa.member, tom.member] {
+        let e = spaces(&noa, who, vec![acc]).unwrap_err();
+        assert_eq!(e.code(), Some("forbidden"));
+    }
+    // Nor free it, rename it or delete it.
+    for (path, body) in [
+        ("/v1/spaces/delete", serde_json::json!({ "id": acc.0 })),
+        (
+            "/v1/spaces/reserve",
+            serde_json::json!({ "id": acc.0, "reserved": false }),
+        ),
+    ] {
+        let e = noa.client.call::<_, PushReply>(path, &body).unwrap_err();
+        assert_eq!(e.code(), Some("forbidden"), "{path}");
+    }
+    // Its copy for the Super Admin key is kept, but not given while Lea owns it.
+    let w = wrap_key(&sk.public(), &k_acc, &escrow_context(acc)).unwrap();
+    let e = noa
+        .client
+        .call::<_, PushReply>(
+            "/v1/spaces/escrow",
+            &Escrow {
+                space: acc,
+                key_gen: 1,
+                wrapped: w.clone(),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(e.code(), Some("forbidden"), "only a holder of the key");
+    let _: PushReply = lea
+        .client
+        .call(
+            "/v1/spaces/escrow",
+            &Escrow {
+                space: acc,
+                key_gen: 1,
+                wrapped: w,
+            },
+        )
+        .unwrap();
+    let v = view(&noa);
+    assert!(v.escrowed && v.escrow.is_none());
+    // Lea gives it to Noa, then takes it back: hers to decide.
+    spaces(&lea, noa.member, vec![acc]).unwrap();
+    assert!(view(&noa).members.contains(&noa.member));
+    spaces(&lea, noa.member, vec![]).unwrap();
+    assert!(!view(&noa).members.contains(&noa.member));
+
+    // An Admin does not change a Super Admin's spaces.
+    let general = SpaceId::new();
+    let k_gen = SymmetricKey::generate().unwrap();
+    let _: PushReply = tom
+        .client
+        .call(
+            "/v1/spaces",
+            &NewSpace {
+                id: general,
+                sealed: seal(&k_gen, b"space", b"General").unwrap(),
+                mode: SpaceMode::EndToEnd,
+                reserved: false,
+                wrapped: wrap_key(&tom.account.public(), &k_gen, general.0.as_bytes()).unwrap(),
+                org_wrapped: None,
+                recovery_wrapped: None,
+            },
+        )
+        .unwrap();
+    let e = spaces(&tom, noa.member, vec![general]).unwrap_err();
+    assert_eq!(e.code(), Some("forbidden"), "the hierarchy holds");
+    // A Super Admin keeps the rights over the space an Admin made.
+    spaces(&noa, noa.member, vec![general]).unwrap();
+    spaces(&noa, tom.member, vec![]).unwrap();
+
+    // Lea leaves the space: every Super Admin has the rights back and the copy.
+    spaces(&lea, lea.member, vec![]).unwrap();
+    let v = view(&noa);
+    assert_eq!(v.owner, None);
+    let opened = unwrap_key(&sk, v.escrow.as_ref().unwrap(), &escrow_context(acc)).unwrap();
+    assert_eq!(opened.as_bytes(), k_acc.as_bytes());
+    spaces(&noa, noa.member, vec![general, acc]).unwrap();
+    let p = noa
+        .state()
+        .pending
+        .into_iter()
+        .find(|p| p.space == acc && p.member == noa.member)
+        .unwrap();
+    let _: PushReply = noa
+        .client
+        .call(
+            "/v1/grants",
+            &Grants {
+                wraps: vec![Wrap {
+                    space: acc,
+                    member: noa.member,
+                    wrapped: wrap_key(
+                        &cleis_crypto::PublicKey(p.account_public),
+                        &opened,
+                        acc.0.as_bytes(),
+                    )
+                    .unwrap(),
+                    key: None,
+                }],
+            },
+        )
+        .unwrap();
+    assert!(view(&noa).wrapped.is_some(), "Noa opens it");
+    // Not an owner (made before her rights came back): Lea, a Super Admin, may give herself it
+    // back too.
+    spaces(&lea, lea.member, vec![acc]).unwrap();
+
+    // Reserved again by Noa: hers; losing the Super Admin role leaves it to the others.
+    let _: PushReply = noa
+        .client
+        .call(
+            "/v1/spaces/reserve",
+            &Reserve {
+                id: acc,
+                reserved: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(view(&lea).owner, Some(noa.member));
+    assert!(view(&lea).escrow.is_none());
+    let _: MemberView = lea
+        .client
+        .call(
+            "/v1/members",
+            &MemberChange {
+                member: noa.member,
+                role: Some(ADMIN.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(view(&lea).owner, None);
+    srv.stop();
+}
