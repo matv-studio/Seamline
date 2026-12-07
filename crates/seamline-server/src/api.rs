@@ -190,9 +190,7 @@ async fn move_out(
     Json(req): Json<Moved>,
 ) -> Res<Moved> {
     if !caller.role.is_super() {
-        return Err(ApiErr::forbidden(
-            "Only a Super Admin moves the organization.",
-        ));
+        return Err(ApiErr::forbidden("Only an Admin moves the organization."));
     }
     let to = req
         .to
@@ -658,12 +656,12 @@ fn guard_reserved(conn: &Connection, caller: &Caller, s: SpaceId) -> Result<(), 
     }
     if !caller.role.can(Perm::Admins) {
         return Err(ApiErr::forbidden(
-            "This space is reserved to its members and the Super Admins.",
+            "This space is reserved to its members and the Admins.",
         ));
     }
     match owner_of(conn, s)? {
         Some(o) if o != caller.id => Err(ApiErr::forbidden(
-            "This reserved space belongs to another Super Admin.",
+            "This reserved space belongs to another Admin.",
         )),
         _ => Ok(()),
     }
@@ -693,9 +691,9 @@ fn sensitive_invite(conn: &Connection, id: &str) -> Result<Option<bool>, ApiErr>
 fn guard_invite(conn: &Connection, caller: &Caller, id: &str) -> Result<(), ApiErr> {
     match sensitive_invite(conn, id)? {
         None => Err(ApiErr::not_found("No such invitation.")),
-        Some(true) if !caller.role.can(Perm::Admins) => Err(ApiErr::forbidden(
-            "Only a Super Admin changes this invitation.",
-        )),
+        Some(true) if !caller.role.can(Perm::Admins) => {
+            Err(ApiErr::forbidden("Only an Admin changes this invitation."))
+        }
         Some(_) => Ok(()),
     }
 }
@@ -1666,7 +1664,7 @@ async fn reset_step(
     let m = member(&conn, id)?.ok_or_else(|| ApiErr::not_found("member"))?;
     if is_admin_role(&m.role) && !caller.role.can(Perm::Admins) {
         return Err(ApiErr::forbidden(
-            "Only a Super Admin resets an admin's verification.",
+            "Only an Admin resets an admin's verification.",
         ));
     }
     conn.execute(
@@ -1857,9 +1855,7 @@ async fn delete_org(
     Json(req): Json<cleis_core::org::OrgDelete>,
 ) -> Res<PushReply> {
     if !caller.role.is_super() {
-        return Err(ApiErr::forbidden(
-            "Only a Super Admin deletes the organization.",
-        ));
+        return Err(ApiErr::forbidden("Only an Admin deletes the organization."));
     }
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     let name =
@@ -1923,7 +1919,7 @@ async fn sign_out_member(
     let id = MemberId(req.id);
     let m = member(&conn, id)?.ok_or_else(|| ApiErr::not_found("member"))?;
     if is_admin_role(&m.role) && !caller.role.can(Perm::Admins) {
-        return Err(ApiErr::forbidden("Only a Super Admin signs an admin out."));
+        return Err(ApiErr::forbidden("Only an Admin signs an admin out."));
     }
     end_sessions(&conn, id)?;
     let mut e = caller.event(Action::SignedOut);
@@ -3014,12 +3010,10 @@ async fn update_member(
             return Err(ApiErr::bad("No such role."));
         };
         if (is_admin_role(&m.role) || is_admin_role(role)) && !caller.role.can(Perm::Admins) {
-            return Err(ApiErr::forbidden(
-                "Only a Super Admin changes who is admin.",
-            ));
+            return Err(ApiErr::forbidden("Only an Admin changes who is admin."));
         }
         if m.role == SUPER_ADMIN && supers(&conn)? <= 1 {
-            return Err(ApiErr::bad("The organization needs a Super Admin."));
+            return Err(ApiErr::bad("The organization needs an Admin."));
         }
         if is_admin_role(&m.role) && !is_admin_role(role) {
             conn.execute(
@@ -3049,9 +3043,7 @@ async fn update_member(
     if let Some(spaces) = &req.spaces {
         // D-207: an Admin does not change a Super Admin's spaces (the hierarchy holds).
         if m.role == SUPER_ADMIN && m.id != caller.id && !caller.role.can(Perm::Admins) {
-            return Err(ApiErr::forbidden(
-                "Only a Super Admin changes a Super Admin.",
-            ));
+            return Err(ApiErr::forbidden("Only an Admin changes an Admin."));
         }
         let now_in: BTreeSet<SpaceId> = spaces_of(&conn, m.id)?.into_iter().collect();
         let mut want: BTreeSet<SpaceId> = spaces.iter().copied().collect();
@@ -3086,7 +3078,7 @@ async fn update_member(
     if let Some(photo) = &req.photo {
         if is_admin_role(&m.role) && m.id != caller.id && !caller.role.can(Perm::Admins) {
             return Err(ApiErr::forbidden(
-                "Only a Super Admin changes an administrator's photo.",
+                "Only an Admin changes an administrator's photo.",
             ));
         }
         let key = format!("photo:{}", m.id);
@@ -3156,10 +3148,10 @@ async fn revoke(
         return Err(ApiErr::not_found("No such member."));
     };
     if is_admin_role(&m.role) && !caller.role.can(Perm::Admins) {
-        return Err(ApiErr::forbidden("Only a Super Admin removes an admin."));
+        return Err(ApiErr::forbidden("Only an Admin removes an admin."));
     }
     if m.role == SUPER_ADMIN && supers(&conn)? <= 1 {
-        return Err(ApiErr::bad("The organization needs a Super Admin."));
+        return Err(ApiErr::bad("The organization needs an Admin."));
     }
     let tx = conn.unchecked_transaction()?;
     conn.execute(
@@ -3204,7 +3196,7 @@ async fn transfer(
 ) -> Res<MemberView> {
     caller.can(Perm::Admins)?;
     if !caller.role.is_super() {
-        return Err(ApiErr::forbidden("Only a Super Admin transfers the role."));
+        return Err(ApiErr::forbidden("Only an Admin transfers the role."));
     }
     let to = MemberId(req.id);
     if to == caller.id {
@@ -3234,7 +3226,7 @@ async fn transfer(
         [caller.id.to_string()],
     )?;
     let mut e = caller.event(Action::MemberChanged);
-    e.note = format!("{}: Super Admin transferred", m.name);
+    e.note = format!("{}: Admin transferred", m.name);
     app.record(&conn, e)?;
     tx.commit()?;
     let m = member(&conn, to)?.ok_or_else(|| ApiErr::not_found("member"))?;
@@ -3248,7 +3240,7 @@ async fn invite(
 ) -> Res<InviteReply> {
     caller.can(Perm::Manage)?;
     if is_admin_role(&req.role) && !caller.role.can(Perm::Admins) {
-        return Err(ApiErr::forbidden("Only a Super Admin invites an admin."));
+        return Err(ApiErr::forbidden("Only an Admin invites an admin."));
     }
     let email = req.email.trim();
     if !email.contains('@') {
@@ -3362,7 +3354,7 @@ async fn device_invite(
             caller.can(Perm::Manage)?;
             if is_admin_role(&m.role) && !caller.role.can(Perm::Admins) {
                 return Err(ApiErr::forbidden(
-                    "Only a Super Admin adds a computer to an admin.",
+                    "Only an Admin adds a computer to an admin.",
                 ));
             }
         }
@@ -4069,7 +4061,7 @@ async fn super_keys(
 ) -> Res<PushReply> {
     caller.can(Perm::Admins)?;
     if !caller.role.is_super() {
-        return Err(ApiErr::forbidden("Super Admins only."));
+        return Err(ApiErr::forbidden("Admins only."));
     }
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     let tx = conn.unchecked_transaction()?;
@@ -4078,10 +4070,10 @@ async fn super_keys(
         .exists([caller.id.to_string()])?;
     match (&req.super_public, db::meta_get(&conn, "super_public")?) {
         (Some(p), None) if p.len() == 32 => db::meta_set(&conn, "super_public", p)?,
-        (Some(_), _) => return Err(ApiErr::bad("The Super Admin key is already set.")),
-        (None, None) => return Err(ApiErr::bad("No Super Admin key yet.")),
+        (Some(_), _) => return Err(ApiErr::bad("The Admin key is already set.")),
+        (None, None) => return Err(ApiErr::bad("No Admin key yet.")),
         (None, Some(_)) if !holds => {
-            return Err(ApiErr::forbidden("You do not hold the Super Admin key."));
+            return Err(ApiErr::forbidden("You do not hold the Admin key."));
         }
         _ => {}
     }

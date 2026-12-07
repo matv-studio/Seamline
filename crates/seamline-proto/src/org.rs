@@ -165,6 +165,22 @@ impl Role {
         self.id == SUPER_ADMIN
     }
 
+    /// The name shown (07/12/2026, user's request): one administrator role, the Super Admin,
+    /// shown as "Admin"; the old Admin role is kept by the server only for its list and its
+    /// members are made Super Admin by the first Super Admin who opens the organization.
+    pub fn label(&self) -> &str {
+        if is_admin_role(&self.id) {
+            "Admin"
+        } else {
+            &self.name
+        }
+    }
+
+    /// Offered in the interface (role menus, the rights table): every role but the old Admin.
+    pub fn offered(&self) -> bool {
+        self.id != ADMIN
+    }
+
     /// The roles of a new organization (screen 07). Super Admin and Admin cannot be changed or
     /// removed.
     pub fn defaults() -> Vec<Role> {
@@ -474,7 +490,8 @@ impl Default for Policy {
             fill_fields: true,
             type_keys: true,
             read_addresses: true,
-            clear_after_paste: false,
+            // 07/12/2026: on by default, as in the personal settings.
+            clear_after_paste: true,
             access: AccessRule::default(),
         }
     }
