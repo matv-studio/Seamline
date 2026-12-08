@@ -24,6 +24,10 @@ pub struct Status {
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What the update did, line by line (mockup 67b, 08/12/2026): the steps, then the
+    /// installer's own output. An older server sends none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log: Vec<String>,
 }
 
 pub static STATUS: Mutex<Option<Status>> = Mutex::new(None);
@@ -57,11 +61,37 @@ pub fn status() -> Status {
 
 fn set(state: &str, version: &str, error: Option<String>) {
     if let Ok(mut s) = STATUS.lock() {
+        let log = s.take().map(|x| x.log).unwrap_or_default();
         *s = Some(Status {
             state: state.into(),
             version: version.into(),
             error,
+            log,
         });
+    }
+}
+
+/// The time of day (UTC) a log line starts with.
+fn clock() -> String {
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let d = t % 86_400;
+    format!("{:02}:{:02}:{:02}", d / 3600, d % 3600 / 60, d % 60)
+}
+
+/// A line of the update's log (at most 400 kept).
+pub fn note(line: &str) {
+    if let Ok(mut s) = STATUS.lock() {
+        let st = s.get_or_insert_with(|| Status {
+            state: "idle".into(),
+            ..Default::default()
+        });
+        st.log.push(format!("{}  {}", clock(), line.trim_end()));
+        let n = st.log.len();
+        if n > 400 {
+            st.log.drain(..n - 400);
+        }
     }
 }
 
@@ -155,6 +185,11 @@ struct Asset {
 /// Downloads `version`, checks it, puts it in place. Returns what restarts the server.
 pub fn fetch_and_stage(api: &str, version: &str) -> Result<Restart, String> {
     let tag = format!("v{}", version.trim_start_matches('v'));
+    note(&format!(
+        "{} → {}, read on GitHub",
+        env!("CARGO_PKG_VERSION"),
+        tag
+    ));
     let rel: Release = serde_json::from_slice(&get(&format!("{api}/releases/tags/{tag}"))?)
         .map_err(|_| format!("No published version {tag} on GitHub"))?;
     let url = |pick: &dyn Fn(&str) -> bool| {
@@ -167,16 +202,29 @@ pub fn fetch_and_stage(api: &str, version: &str) -> Result<Restart, String> {
     let (zip_name, zip_url) = url(&|n| n.starts_with("Cleis-Server-") && n.ends_with(".zip"))
         .ok_or("The server archive is missing from this version")?;
     let sums = String::from_utf8_lossy(&get(&sums_url)?).into_owned();
+    note(&format!("downloading {zip_name}"));
     let bytes = get(&zip_url)?;
+    note(&format!(
+        "{zip_name} · {:.1} MB",
+        bytes.len() as f64 / 1_048_576.
+    ));
     let want = sum_of(&sums, &zip_name).ok_or("The archive is not in SHA256SUMS")?;
     if cleis_crypto::hex(&cleis_crypto::sha256(&bytes)) != want {
         return Err("The archive does not match SHA256SUMS: not installed".into());
     }
+    note("matches SHA256SUMS");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let qnap = exe.to_string_lossy().contains("/.qpkg/");
     let entry = entry_for(std::env::consts::OS, std::env::consts::ARCH, qnap)?;
     let file = find_in_zip(&bytes, &entry)?;
-    stage(&exe, &file, qnap)
+    note(&format!("{entry} taken out"));
+    let r = stage(&exe, &file, qnap)?;
+    note(match r {
+        Restart::Package(_) => "the QNAP package installs (it stops this server)",
+        Restart::Exec(_) => "program replaced, starting again",
+        Restart::Service => "program replaced, the service starts again",
+    });
+    Ok(r)
 }
 
 /// How the new version starts.
@@ -224,15 +272,30 @@ fn stage(exe: &Path, file: &[u8], qnap: bool) -> Result<Restart, String> {
 pub fn restart(r: Restart) {
     match r {
         Restart::Package(pkg) => {
-            let script = format!(
-                "sleep 2; sh '{}' > '{}' 2>&1",
+            // The installer's output, then its exit code, in a log read back here: an installer
+            // that ends while this server still runs did not restart it (08/12/2026: the app
+            // waited forever on "restarting").
+            let log = pkg.with_extension("log");
+            let _ = std::fs::remove_file(&log);
+            let script = pkg.with_extension("sh");
+            let body = format!(
+                "sleep 2\nsh '{}' > '{}' 2>&1\necho \"CLEIS-EXIT $?\" >> '{}'\n",
                 pkg.display(),
-                pkg.with_extension("log").display()
+                log.display(),
+                log.display()
             );
-            let _ = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(format!("nohup sh -c \"{script}\" >/dev/null 2>&1 &"))
-                .spawn();
+            let spawned = std::fs::write(&script, body).and_then(|()| {
+                std::process::Command::new("sh")
+                    .arg("-c")
+                    .arg(format!("nohup sh '{}' >/dev/null 2>&1 &", script.display()))
+                    .spawn()
+            });
+            if let Err(e) = spawned {
+                note(&format!("the installer did not start: {e}"));
+                set_failed(&format!("The installer did not start: {e}"));
+                return;
+            }
+            follow_installer(&log);
         }
         Restart::Exec(exe) => {
             #[cfg(unix)]
@@ -241,7 +304,8 @@ pub fn restart(r: Restart) {
                 let args: Vec<String> = std::env::args().skip(1).collect();
                 let e = std::process::Command::new(exe).args(args).exec();
                 eprintln!("cleis-server: could not start the new version: {e}");
-                std::process::exit(1);
+                note(&format!("could not start the new version: {e}"));
+                set_failed(&format!("The new version did not start: {e}"));
             }
             #[cfg(not(unix))]
             let _ = exe;
@@ -254,12 +318,59 @@ pub fn restart(r: Restart) {
                     "Start-Sleep 2; Restart-Service CleisServer",
                 ])
                 .spawn();
+            // Still here a minute later: the service did not restart.
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            note("the service did not restart");
+            set_failed("The service did not restart: start CleisServer again on the server");
         }
     }
 }
 
+fn set_failed(why: &str) {
+    let v = status().version;
+    set("failed", &v, Some(why.to_owned()));
+}
+
+/// Reads the QNAP installer's log as it grows, into the update's log, until it ends. Ended
+/// while this server still runs: the update failed, said with the installer's last words.
+fn follow_installer(log: &Path) {
+    let mut seen = 0usize;
+    let mut last = String::new();
+    // Ten minutes at most: a package that never ends is reported too.
+    for _ in 0..600 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        for l in lines.iter().skip(seen) {
+            if let Some(code) = l.strip_prefix("CLEIS-EXIT ") {
+                // The installer stops this server when it works: give it a moment.
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                note(&format!("[installer] exit {code}"));
+                let why = if last.is_empty() {
+                    format!("The installer ended (exit {code}) without restarting the server")
+                } else {
+                    format!("The installer ended (exit {code}): {last}")
+                };
+                note("the server kept its version");
+                set_failed(&why);
+                return;
+            }
+            if !l.trim().is_empty() {
+                last = l.trim().to_owned();
+                note(&format!("[installer] {}", l.trim()));
+            }
+        }
+        seen = lines.len();
+    }
+    note("the installer did not end within 10 minutes");
+    set_failed("The installer did not end within 10 minutes");
+}
+
 /// The whole update, in the background: what it does is kept in `STATUS`.
 pub fn start(version: String, api: String) {
+    if let Ok(mut s) = STATUS.lock() {
+        *s = None;
+    }
     set("downloading", &version, None);
     std::thread::spawn(move || match fetch_and_stage(&api, &version) {
         Ok(r) => {
@@ -268,13 +379,36 @@ pub fn start(version: String, api: String) {
             std::thread::sleep(std::time::Duration::from_secs(2));
             restart(r);
         }
-        Err(e) => set("failed", &version, Some(e)),
+        Err(e) => {
+            note(&e);
+            set("failed", &version, Some(e))
+        }
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 08/12/2026: an installer that ends while the server still runs is an update that
+    /// failed, said with its last words; its lines are in the update's log.
+    #[test]
+    fn installer_that_ends_is_a_failure() {
+        let log = std::env::temp_dir().join(format!("cleis-installer-{}.log", std::process::id()));
+        std::fs::write(
+            &log,
+            "Extracting\nNeed root to install the package\nCLEIS-EXIT 1\n",
+        )
+        .unwrap();
+        set("restarting", "9.9.9", None);
+        follow_installer(&log);
+        let st = status();
+        assert_eq!(st.state, "failed");
+        assert!(st.error.unwrap().contains("Need root"));
+        assert!(st.log.iter().any(|l| l.ends_with("[installer] Extracting")));
+        assert!(st.log.iter().any(|l| l.ends_with("[installer] exit 1")));
+        let _ = std::fs::remove_file(&log);
+    }
 
     #[test]
     fn files_by_machine_and_sums() {
