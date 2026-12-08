@@ -1258,6 +1258,7 @@ fn organization_pin() {
         again_hours: 8,
         idle_mins: None,
         tries: 3,
+        ..Default::default()
     };
     let _: Policy = lea.client.call("/v1/policy", &p).unwrap();
     // Only a digest comes (D-98); an unreadable one is refused.

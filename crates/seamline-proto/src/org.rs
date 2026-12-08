@@ -396,6 +396,56 @@ pub struct AccessRule {
     /// Wrong passwords or PINs in a row before the member is locked out (until an admin
     /// unlocks).
     pub tries: u32,
+    /// Mockup 67a (08/12/2026): only some tabs of the organization close when it locks
+    /// (`parts`); off, all of it, as before.
+    pub tabs: bool,
+    pub parts: LockParts,
+}
+
+/// The tabs of an organization that close when it locks, in "Tabs" (mockup 67a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LockParts {
+    pub vault: bool,
+    pub library: bool,
+    pub contacts: bool,
+    pub calendar: bool,
+}
+
+impl Default for LockParts {
+    fn default() -> Self {
+        Self {
+            vault: true,
+            library: true,
+            contacts: false,
+            calendar: true,
+        }
+    }
+}
+
+impl LockParts {
+    /// The parts, by the keys the app uses (`vault`, `library`, `contacts`, `calendar`).
+    pub const KEYS: [&'static str; 4] = ["vault", "library", "contacts", "calendar"];
+
+    pub fn has(&self, part: &str) -> bool {
+        match part {
+            "vault" => self.vault,
+            "library" => self.library,
+            "contacts" => self.contacts,
+            "calendar" => self.calendar,
+            _ => false,
+        }
+    }
+
+    pub fn flip(&mut self, part: &str) {
+        match part {
+            "vault" => self.vault = !self.vault,
+            "library" => self.library = !self.library,
+            "contacts" => self.contacts = !self.contacts,
+            "calendar" => self.calendar = !self.calendar,
+            _ => {}
+        }
+    }
 }
 
 impl Default for AccessRule {
@@ -407,6 +457,8 @@ impl Default for AccessRule {
             again_hours: 8,
             idle_mins: None,
             tries: 5,
+            tabs: false,
+            parts: LockParts::default(),
         }
     }
 }
@@ -415,6 +467,11 @@ impl AccessRule {
     /// Something is asked before the spaces show.
     pub fn asks(&self) -> bool {
         self.on
+    }
+
+    /// Whether `part` of the organization closes when it locks.
+    pub fn locks(&self, part: &str) -> bool {
+        !self.tabs || self.parts.has(part)
     }
 
     /// An admin sets a password or a PIN that the members type (not Windows Hello).
