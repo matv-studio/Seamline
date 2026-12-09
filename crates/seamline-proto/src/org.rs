@@ -1434,6 +1434,10 @@ pub struct MemberChange {
     /// it away), as the member's own in Settings › Profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo: Option<String>,
+    /// 09/12/2026: the member's name corrected by an administrator (a typo at the invitation);
+    /// the member's own Edit profile changes it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// What a member may not do in one space although the role allows it (D-101, mockup 46f): a

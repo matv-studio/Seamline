@@ -697,6 +697,31 @@ fn organization_flow() {
         .unwrap();
     assert_eq!(me.name, "Léa Martin");
     assert_eq!(me.photo.as_deref(), Some("data:image/jpeg;base64,/9j/AA=="));
+    // 09/12/2026: an administrator corrects a member's name; an empty one is refused.
+    let renamed: MemberView = lea
+        .client
+        .call(
+            "/v1/members",
+            &MemberChange {
+                member: me.id,
+                name: Some("Lea Martin".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(renamed.name, "Lea Martin");
+    assert!(
+        lea.client
+            .call::<_, MemberView>(
+                "/v1/members",
+                &MemberChange {
+                    member: me.id,
+                    name: Some("  ".into()),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+    );
     // D-101: an older app sends no photo: kept; too large or not a picture: refused; "": gone.
     let me: MemberView = lea
         .client

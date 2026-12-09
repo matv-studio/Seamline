@@ -3073,6 +3073,22 @@ async fn update_member(
             notes.push("spaces".into());
         }
     }
+    // 09/12/2026: the member's name corrected by an administrator (same hierarchy as the photo).
+    if let Some(name) = req.name.as_deref().map(str::trim)
+        && name != m.name
+    {
+        if name.is_empty() {
+            return Err(ApiErr::bad("Enter a name."));
+        }
+        if is_admin_role(&m.role) && m.id != caller.id && !caller.role.can(Perm::Admins) {
+            return Err(ApiErr::forbidden("Only an Admin renames an administrator."));
+        }
+        conn.execute(
+            "UPDATE members SET name = ?2 WHERE id = ?1",
+            params![m.id.to_string(), name],
+        )?;
+        notes.push(format!("renamed {name}"));
+    }
     // 07/12/2026: the member's photo, set by an administrator (an Admin does not change
     // another administrator's: the hierarchy holds, as for roles).
     if let Some(photo) = &req.photo {
