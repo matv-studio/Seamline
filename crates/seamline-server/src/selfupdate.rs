@@ -148,14 +148,26 @@ pub fn find_in_zip(bytes: &[u8], wanted: &str) -> Result<Vec<u8>, String> {
     Err(format!("{wanted} is not in the server archive"))
 }
 
+/// 10/12/2026: no longer 300 s for the whole archive (a NAS at < 90 KB/s failed with "timeout:
+/// global"); a connection that stops answering is what fails now, and a slow one goes on.
 fn agent() -> ureq::Agent {
+    use std::time::Duration;
     ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(300)))
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .timeout_global(Some(Duration::from_secs(3600)))
         .build()
         .into()
 }
 
 fn get(url: &str) -> Result<Vec<u8>, String> {
+    get_noting(url, false)
+}
+
+/// The body of `url`; with `progress`, a line every 5 MB (and its speed) in the update's log.
+fn get_noting(url: &str, progress: bool) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     let mut r = agent()
         .get(url)
         .header(
@@ -165,11 +177,43 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
         .header("Accept", "application/octet-stream, application/json")
         .call()
         .map_err(|e| format!("GitHub: {e}"))?;
-    r.body_mut()
-        .with_config()
-        .limit(200 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|e| e.to_string())
+    let total = r
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    let mut reader = r.body_mut().with_config().limit(200 * 1024 * 1024).reader();
+    let began = std::time::Instant::now();
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut next = 5 * 1_048_576;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("GitHub: {e} after {:.1} MB", out.len() as f64 / 1_048_576.))?;
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+        if progress && out.len() >= next {
+            next += 5 * 1_048_576;
+            let secs = began.elapsed().as_secs_f64().max(0.001);
+            note(&match total {
+                Some(t) => format!(
+                    "{:.0} / {:.0} MB · {:.0} KB/s",
+                    out.len() as f64 / 1_048_576.,
+                    t as f64 / 1_048_576.,
+                    out.len() as f64 / 1024. / secs
+                ),
+                None => format!(
+                    "{:.0} MB · {:.0} KB/s",
+                    out.len() as f64 / 1_048_576.,
+                    out.len() as f64 / 1024. / secs
+                ),
+            });
+        }
+    }
+    Ok(out)
 }
 
 #[derive(serde::Deserialize)]
@@ -203,7 +247,7 @@ pub fn fetch_and_stage(api: &str, version: &str) -> Result<Restart, String> {
         .ok_or("The server archive is missing from this version")?;
     let sums = String::from_utf8_lossy(&get(&sums_url)?).into_owned();
     note(&format!("downloading {zip_name}"));
-    let bytes = get(&zip_url)?;
+    let bytes = get_noting(&zip_url, true)?;
     note(&format!(
         "{zip_name} · {:.1} MB",
         bytes.len() as f64 / 1_048_576.
