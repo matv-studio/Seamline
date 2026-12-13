@@ -340,6 +340,9 @@ pub struct Policy {
     pub min_length: u32,
     /// Health report: flag passwords older than this.
     pub max_age_days: u32,
+    /// Mockup 77c: the members may not check the organization's passwords against Have I Been
+    /// Pwned.
+    pub no_leak_check: bool,
     pub record_activity: bool,
     pub detail: LogDetail,
     pub keep_days: u32,
@@ -541,6 +544,7 @@ impl Default for Policy {
             offline_days: 14,
             min_length: 12,
             max_age_days: 365,
+            no_leak_check: false,
             record_activity: true,
             detail: LogDetail::Changes,
             keep_days: 365,

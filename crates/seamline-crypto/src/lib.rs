@@ -37,6 +37,13 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
+/// SHA-1 of `data`: only to ask Have I Been Pwned about a password by the start of this hash
+/// (its k-anonymity range search uses SHA-1); never to protect anything.
+pub fn sha1(data: &[u8]) -> [u8; 20] {
+    use sha1::{Digest, Sha1};
+    Sha1::digest(data).into()
+}
+
 /// Lower-case hexadecimal encoding, for fingerprints and logs.
 pub fn hex(bytes: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(bytes)
@@ -52,4 +59,20 @@ pub fn fingerprint_of_hash(hash: &[u8]) -> String {
     let h = hex(hash);
     let groups: Vec<&str> = (0..4).filter_map(|i| h.get(i * 4..i * 4 + 4)).collect();
     format!("SHA256:{}", groups.join("·"))
+}
+
+#[cfg(test)]
+mod hash_tests {
+    /// FIPS 180-2 vectors ("abc", empty).
+    #[test]
+    fn sha1_vectors() {
+        assert_eq!(
+            super::hex(&super::sha1(b"abc")),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+        assert_eq!(
+            super::hex(&super::sha1(b"")),
+            "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+        );
+    }
 }
