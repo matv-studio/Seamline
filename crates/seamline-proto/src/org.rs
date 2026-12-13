@@ -1490,6 +1490,29 @@ pub struct PublishCalendar {
     pub ics: Option<String>,
 }
 
+/// D-251: the next number of a counter kept by the server (an invoice's, a project's), never
+/// given twice; `floor` is the least it may be (a counter carried on from another tool).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NextNumber {
+    pub name: String,
+    #[serde(default)]
+    pub floor: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NumberReply {
+    pub value: i64,
+}
+
+/// A counter's name: 1 to 64 lower-case letters, digits, `.`, `_` or `-`.
+pub fn counter_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
 /// Largest published calendar kept by the server.
 pub const PUBLISHED_MAX: usize = 4 * 1024 * 1024;
 

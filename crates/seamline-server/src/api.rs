@@ -66,6 +66,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/me/devices", post(devices))
         .route("/v1/me/devices/sign-out", post(sign_out))
         .route("/v1/me/calendar", post(publish_calendar))
+        .route("/v1/counter", post(next_number))
         .route("/cal/{file}", get(published_calendar))
         .route("/v1/spaces/update", post(update_space))
         .route("/v1/spaces/delete", post(delete_space))
@@ -2379,7 +2380,7 @@ async fn push(
         let refuse = |refused: &mut Vec<(String, String)>| {
             refused.push((row.kind.clone(), row.id.clone()));
         };
-        if !cleis_core::RECORD_KINDS.contains(&row.kind.as_str())
+        if !cleis_core::is_record_kind(&row.kind)
             || !has_key(&conn, row.space, caller.id)?
             || key_gen(&conn, row.space)? != Some(row.key_gen)
         {
@@ -3757,6 +3758,31 @@ async fn restore(
 
 /// My calendar published as a link (D-163): stored as given (the member chose to show it to
 /// anyone holding the link), found again by the hash of its secret token.
+/// D-251: the next number of a counter (Reelin's invoices and projects), given once: the
+/// counter goes up in one statement, at least to `floor`. A member who may add items asks it.
+async fn next_number(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<cleis_core::org::NextNumber>,
+) -> Res<cleis_core::org::NumberReply> {
+    caller.full()?;
+    if !caller.role.can(Perm::Edit) {
+        return Err(ApiErr::forbidden("Your role does not allow adding items."));
+    }
+    if !cleis_core::org::counter_name_ok(&req.name) {
+        return Err(ApiErr::bad("Bad counter name."));
+    }
+    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    let value: i64 = conn.query_row(
+        "INSERT INTO counters (name, value) VALUES (?1, max(?2, 1))
+         ON CONFLICT(name) DO UPDATE SET value = max(value + 1, ?2)
+         RETURNING value",
+        rusqlite::params![req.name, req.floor],
+        |r| r.get(0),
+    )?;
+    Ok(Json(cleis_core::org::NumberReply { value }))
+}
+
 async fn publish_calendar(
     State(app): State<Arc<App>>,
     caller: Caller,

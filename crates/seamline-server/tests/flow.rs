@@ -2315,3 +2315,40 @@ fn reserved_space_owner() {
     assert_eq!(shown(&lea, tom.member), None);
     srv.stop();
 }
+
+/// D-251: a counter kept by the server gives each number once, never under its floor; a bad
+/// name is refused.
+#[test]
+fn counters_never_repeat() {
+    use cleis_core::org::{NextNumber, NumberReply};
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let srv = Server::start(dir);
+    let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let next = |lea: &Person, name: &str, floor: i64| -> Result<i64, NetError> {
+        lea.client
+            .call::<_, NumberReply>(
+                "/v1/counter",
+                &NextNumber {
+                    name: name.into(),
+                    floor,
+                },
+            )
+            .map(|r| r.value)
+    };
+    assert_eq!(next(&lea, "r.quote-2026", 0).unwrap(), 1);
+    assert_eq!(next(&lea, "r.quote-2026", 0).unwrap(), 2);
+    // Carried on from another tool: never under the floor, then on from there.
+    assert_eq!(next(&lea, "r.project", 5753).unwrap(), 5753);
+    assert_eq!(next(&lea, "r.project", 5753).unwrap(), 5754);
+    assert_eq!(next(&lea, "r.project", 0).unwrap(), 5755);
+    assert_eq!(
+        next(&lea, "r.quote-2026", 0).unwrap(),
+        3,
+        "each counter its own"
+    );
+    let bad = next(&lea, "Bad Name", 0);
+    assert_eq!(bad.unwrap_err().code(), Some("bad_request"));
+    srv.stop();
+}
