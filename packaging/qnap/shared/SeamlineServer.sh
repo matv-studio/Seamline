@@ -1,17 +1,23 @@
 #!/bin/sh
-# Starts and stops Cleis Server on a QNAP NAS (D-78). QTS runs it at boot, and from App Center.
+# Starts and stops Seamline Server on a QNAP NAS (D-78). QTS runs it at boot, and from App Center.
 # The organization's data lives on the default volume, outside the package folder, so removing
-# or upgrading the package keeps it: <volume>/.cleis-server (server.db, cleis-server.toml,
-# backups). Created by the Cleis app: `cleis-server init --data <that folder> --org NAME`.
+# or upgrading the package keeps it: <volume>/.seamline-server (server.db, seamline-server.toml,
+# backups). Created by the Cleis app: `seamline-server init --data <that folder> --org NAME`.
 CONF=/etc/config/qpkg.conf
-QPKG_NAME="CleisServer"
+QPKG_NAME="SeamlineServer"
 QPKG_ROOT=$(/sbin/getcfg $QPKG_NAME Install_Path -f ${CONF})
 VOLUME=$(/sbin/getcfg SHARE_DEF defVolMP -f /etc/config/def_share.info)
 # 04/12/2026 (mockup 61a): the folder chosen in the Cleis app, kept in qpkg.conf (`Data`).
 CHOSEN=$(/sbin/getcfg $QPKG_NAME Data -f ${CONF})
-DATA="${CLEIS_DATA:-${CHOSEN:-$VOLUME/.cleis-server}}"
-PID=/var/run/cleis-server.pid
-LOG="$DATA/cleis-server.log"
+# S-02: an organization made when the server was part of Cleis (package CleisServer) stays where
+# it is: its folder chosen then, or <volume>/.cleis-server.
+[ -z "$CHOSEN" ] && CHOSEN=$(/sbin/getcfg CleisServer Data -f ${CONF})
+if [ -z "$CHOSEN" ] && [ ! -f "$VOLUME/.seamline-server/server.db" ] && [ -f "$VOLUME/.cleis-server/server.db" ]; then
+    CHOSEN="$VOLUME/.cleis-server"
+fi
+DATA="${SEAMLINE_DATA:-${CHOSEN:-$VOLUME/.seamline-server}}"
+PID=/var/run/seamline-server.pid
+LOG="$DATA/seamline-server.log"
 export QNAP_QPKG=$QPKG_NAME
 
 running() {
@@ -23,7 +29,7 @@ running() {
 case "$1" in
   start|stop|restart)
     if [ "$(id -u)" != "0" ]; then
-        echo "Run it as admin, or turn Cleis Server on in App Center: $DATA is readable by the administrator only."
+        echo "Run it as admin, or turn Seamline Server on in App Center: $DATA is readable by the administrator only."
         exit 1
     fi
     ;;
@@ -42,7 +48,7 @@ case "$1" in
     fi
     running && exit 0
     cd "$DATA" || exit 1
-    "$QPKG_ROOT/cleis-server" run --data "$DATA" >>"$LOG" 2>&1 &
+    "$QPKG_ROOT/seamline-server" run --data "$DATA" >>"$LOG" 2>&1 &
     echo $! > "$PID"
     ;;
   stop)

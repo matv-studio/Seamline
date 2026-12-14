@@ -1,15 +1,15 @@
-# docker compose -f deploy/compose.yaml run --rm cleis init --data /data --org "Example Studio"
+# docker compose -f deploy/compose.yaml run --rm seamline init --data /data --org "Example Studio"
 # docker compose -f deploy/compose.yaml up -d
 services:
-  cleis:
+  seamline:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: cleis-server
+    image: seamline-server
     ports:
       - "8443:8443"
     volumes:
-      - cleis:/data
+      - seamline:/data
     restart: unless-stopped
 volumes:
-  cleis:
+  seamline:

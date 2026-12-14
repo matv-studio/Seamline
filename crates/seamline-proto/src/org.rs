@@ -1,4 +1,4 @@
-//! Organization model shared by the app and `cleis-server` (D-26, D-32, D-59): roles and what
+//! Organization model shared by the app and `seamline-server` (D-26, D-32, D-59): roles and what
 //! they allow, the security policy, invitation codes and the messages of the server protocol.
 //! Pure data, no I/O.
 //!
@@ -503,7 +503,7 @@ pub struct AccessSecret {
     pub salt: String,
     /// Hex of the authentication half of Argon2id(secret, salt).
     pub hash: String,
-    pub params: cleis_crypto::KdfParams,
+    pub params: seamline_crypto::KdfParams,
 }
 
 /// Typed by a member to check the organization's password or PIN (`/v1/access/check`): the
@@ -816,7 +816,7 @@ pub struct JoinRequest {
     #[serde(with = "b64_64")]
     pub signature: [u8; 64],
     /// Shared folder (D-78): instead of the code (`token` empty), a signature of `account_public`
-    /// with the key the code gives (`cleis_server::local::invite_proof`).
+    /// with the key the code gives (`seamline_server::local::invite_proof`).
     #[serde(default, with = "b64")]
     pub proof: Vec<u8>,
 }

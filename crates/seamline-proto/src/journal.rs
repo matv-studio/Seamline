@@ -6,7 +6,7 @@
 //! The event details are opaque bytes here: the store seals them for the administrators
 //! before they reach this layer.
 
-use cleis_crypto::{SigningKeyPair, VerifyingKey, sha256, verify};
+use seamline_crypto::{SigningKeyPair, VerifyingKey, sha256, verify};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

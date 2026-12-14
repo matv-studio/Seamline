@@ -1,4 +1,4 @@
-//! Cleis organization server (D-26, D-32, D-59): one binary, one SQLite file, HTTPS with a
+//! Seamline organization server (D-26, D-32, D-59): one binary, one SQLite file, HTTPS with a
 //! self-signed certificate that the apps pin.
 //!
 //! It never sees a key that opens a record. It checks who may read and write each space, keeps
@@ -19,8 +19,8 @@ pub mod tls;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use cleis_core::org::{ApiError, Invitation};
 use rusqlite::Connection;
+use seamline_proto::org::{ApiError, Invitation};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -57,7 +57,7 @@ pub struct App {
     pub cert: [u8; 32],
     pub dir: PathBuf,
     failures: Mutex<HashMap<IpAddr, Vec<Instant>>>,
-    /// `cleis-server.toml`, read at start; its sending sections (`[sms]`, `[[oidc]]`)
+    /// `seamline-server.toml`, read at start; its sending sections (`[sms]`, `[[oidc]]`)
     /// can be changed from the app while it runs (mockup 57, D-187): read it by `config()`.
     pub settings: std::sync::RwLock<config::Config>,
     /// Identity providers' keys (D-64).
@@ -99,9 +99,9 @@ impl ApiErr {
     }
 
     /// A `pin_*` refusal for the organization's rule: its PIN's length, or a password.
-    pub fn access(code: &'static str, msg: &str, rule: &cleis_core::org::AccessRule) -> Self {
+    pub fn access(code: &'static str, msg: &str, rule: &seamline_proto::org::AccessRule) -> Self {
         let len = match rule.with {
-            cleis_core::org::AccessWith::Pin => rule.length,
+            seamline_proto::org::AccessWith::Pin => rule.length,
             _ => 0,
         };
         Self::pin(code, msg, len)
@@ -114,17 +114,17 @@ impl ApiErr {
 pub fn access_digest(
     secret: &str,
     salt: &[u8; 16],
-    params: cleis_crypto::KdfParams,
+    params: seamline_crypto::KdfParams,
 ) -> Result<String, String> {
-    let k = cleis_crypto::derive_master_key(secret, salt, params).map_err(|e| e.to_string())?;
+    let k = seamline_crypto::derive_master_key(secret, salt, params).map_err(|e| e.to_string())?;
     Ok(data_encoding::HEXLOWER.encode(k.authentication.as_bytes()))
 }
 
 /// A new digest of `secret`, with a random salt and Cleis' default cost.
-pub fn new_access_secret(secret: &str) -> Result<cleis_core::org::AccessSecret, String> {
-    let salt: [u8; 16] = cleis_crypto::random_bytes().map_err(|e| e.to_string())?;
-    let params = cleis_crypto::KdfParams::default();
-    Ok(cleis_core::org::AccessSecret {
+pub fn new_access_secret(secret: &str) -> Result<seamline_proto::org::AccessSecret, String> {
+    let salt: [u8; 16] = seamline_crypto::random_bytes().map_err(|e| e.to_string())?;
+    let params = seamline_crypto::KdfParams::default();
+    Ok(seamline_proto::org::AccessSecret {
         salt: data_encoding::HEXLOWER.encode(&salt),
         hash: access_digest(secret, &salt, params)?,
         params,
@@ -132,7 +132,7 @@ pub fn new_access_secret(secret: &str) -> Result<cleis_core::org::AccessSecret, 
 }
 
 /// Whether `secret` is the one `stored` was made from.
-pub fn access_matches(stored: &cleis_core::org::AccessSecret, secret: &str) -> bool {
+pub fn access_matches(stored: &seamline_proto::org::AccessSecret, secret: &str) -> bool {
     let Some(salt) = data_encoding::HEXLOWER
         .decode(stored.salt.as_bytes())
         .ok()
@@ -189,7 +189,7 @@ impl App {
     pub fn backup_to(&self, dir: &Path, keep: u32) -> Result<PathBuf, ServerError> {
         std::fs::create_dir_all(dir)?;
         restrict(dir);
-        let now = cleis_core::now();
+        let now = seamline_proto::now();
         let (y, mo, d) = civil(now.div_euclid(86_400));
         let s = now.rem_euclid(86_400);
         let name = format!(
@@ -232,7 +232,7 @@ impl App {
         let path = dir.join(DB_FILE);
         if path.exists() {
             return Err(ServerError::Setup(format!(
-                "{} already holds a Cleis server",
+                "{} already holds a Seamline server",
                 dir.display()
             )));
         }
@@ -242,18 +242,18 @@ impl App {
         db::meta_set(&conn, "cert_key", &id.key)?;
         db::meta_set(&conn, "org_id", uuid::Uuid::new_v4().as_bytes())?;
         db::meta_set(&conn, "org_name", org.as_bytes())?;
-        db::meta_set_json(&conn, "roles", &cleis_core::org::Role::defaults())?;
-        db::meta_set_json(&conn, "policy", &cleis_core::org::Policy::default())?;
+        db::meta_set_json(&conn, "roles", &seamline_proto::org::Role::defaults())?;
+        db::meta_set_json(&conn, "policy", &seamline_proto::org::Policy::default())?;
         let _ = db::Log::load(&conn)?;
         let code = api::create_invite(
             &conn,
             &id.hash(),
             "",
             "",
-            cleis_core::org::SUPER_ADMIN,
+            seamline_proto::org::SUPER_ADMIN,
             &[],
             None,
-            cleis_core::now(),
+            seamline_proto::now(),
             None,
         )?
         .1;
@@ -267,12 +267,12 @@ impl App {
         let path = dir.join(DB_FILE);
         if !path.exists() {
             return Err(ServerError::Setup(format!(
-                "no Cleis server in {} (run `cleis-server init` first)",
+                "no Seamline server in {} (run `seamline-server init` first)",
                 dir.display()
             )));
         }
         let conn = db::open(&path)?;
-        let now = cleis_core::now();
+        let now = seamline_proto::now();
         if let (Some(at), Some(cert), Some(key)) = (
             db::meta_json::<i64>(&conn, "next_cert_at"),
             db::meta_get(&conn, "next_cert")?,
@@ -284,7 +284,7 @@ impl App {
         db::prune_log(&conn, now)?;
         db::migrate_roles(&conn)?;
         let log = db::Log::load(&conn)?;
-        let cert = cleis_crypto::sha256(
+        let cert = seamline_crypto::sha256(
             &db::meta_get(&conn, "cert")?
                 .ok_or_else(|| ServerError::Setup("no certificate".into()))?,
         );
@@ -330,7 +330,11 @@ impl App {
     }
 
     /// Writes an event if the policy records it.
-    pub fn record(&self, conn: &Connection, event: cleis_core::org::Event) -> Result<(), ApiErr> {
+    pub fn record(
+        &self,
+        conn: &Connection,
+        event: seamline_proto::org::Event,
+    ) -> Result<(), ApiErr> {
         if !db::policy(conn).records(event.action) {
             return Ok(());
         }
@@ -352,7 +356,7 @@ impl App {
             role,
             &[],
             None,
-            cleis_core::now(),
+            seamline_proto::now(),
             None,
         )?
         .1)
@@ -550,7 +554,7 @@ impl App {
         delivery::send_sms_text(
             &cfg.sms.ok_or("SMS is not set up")?,
             to,
-            &format!("Cleis: SMS works for {org}."),
+            &format!("Seamline: SMS works for {org}."),
         )
     }
 
@@ -562,7 +566,7 @@ impl App {
             .clone()
     }
 
-    /// Changes the sending sections, writes `cleis-server.toml` again and applies them at once.
+    /// Changes the sending sections, writes `seamline-server.toml` again and applies them at once.
     pub fn set_sending(&self, f: impl FnOnce(&mut config::Config)) -> Result<(), String> {
         let mut c = self.settings.write().unwrap_or_else(|e| e.into_inner());
         let mut next = c.clone();

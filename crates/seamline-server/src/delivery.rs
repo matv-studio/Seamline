@@ -1,4 +1,4 @@
-//! Verification codes sent by SMS (any HTTP gateway), D-64. Configured in `cleis-server.toml`;
+//! Verification codes sent by SMS (any HTTP gateway), D-64. Configured in `seamline-server.toml`;
 //! a test server keeps them in its outbox instead. E-mail was retired on 03/12/2026 (D-195).
 
 use crate::config::Sms;
@@ -18,7 +18,7 @@ pub struct Sent {
 }
 
 pub fn text(org: &str, code: &str) -> String {
-    format!("{code} is your Cleis code for {org}. It expires in 10 minutes.")
+    format!("{code} is your code for {org}. It expires in 10 minutes.")
 }
 
 /// Replaces `{to}`, `{code}` and `{text}`: percent-encoded in the URL; in the body, JSON-escaped

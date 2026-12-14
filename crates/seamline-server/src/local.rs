@@ -14,8 +14,8 @@
 use crate::{App, Peer};
 use axum::body::Body;
 use axum::http::Request;
-use cleis_core::MemberId;
-use cleis_crypto::{CryptoError, SigningKeyPair, sha256};
+use seamline_crypto::{CryptoError, SigningKeyPair, sha256};
+use seamline_proto::MemberId;
 use std::cell::RefCell;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -45,7 +45,7 @@ thread_local! {
 pub fn now() -> i64 {
     CURRENT
         .with(|c| c.borrow().as_ref().map(|c| c.replay.at))
-        .unwrap_or_else(cleis_core::now)
+        .unwrap_or_else(seamline_proto::now)
 }
 
 /// Random bytes: drawn from the operation's seed while replaying (SHA-256 of seed and counter),
@@ -67,7 +67,7 @@ pub fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
     });
     match drawn {
         Some(b) => Ok(b),
-        None => cleis_crypto::random_bytes(),
+        None => seamline_crypto::random_bytes(),
     }
 }
 

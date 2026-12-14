@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+# S-01: Seamline goes on from the server's last version inside Cleis (0.4.6), so that no
+# version comparison sees it as older.
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.95"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[workspace.dependencies]
+seamline-crypto = { path = "crates/seamline-crypto" }
+seamline-proto = { path = "crates/seamline-proto" }
+seamline-net = { path = "crates/seamline-net" }
+aes-gcm = "0.11"
+argon2 = "0.6"
+x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] }
+ed25519-dalek = { version = "3", features = ["zeroize"] }
+sha2 = "0.11"
+sha1 = "0.11"
+hmac = "0.13"
+hkdf = "0.13"
+getrandom = "0.4"
+zeroize = { version = "1.9", features = ["derive"] }
+subtle = "2.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+data-encoding = "2.11"
+thiserror = "2"
+unicode-normalization = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Key derivation and ciphers are unusably slow unoptimised; keep debug builds responsive.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.aes-gcm]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

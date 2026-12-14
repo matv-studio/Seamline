@@ -1,6 +1,6 @@
 [package]
-name = "cleis-server"
-description = "Cleis organization server: one binary, SQLite, TLS with a pinned certificate (D-32)"
+name = "seamline-server"
+description = "Seamline organization server: one binary, SQLite, TLS with a pinned certificate (D-32)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,12 +8,12 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "cleis-server"
+name = "seamline-server"
 path = "src/main.rs"
 
 [dependencies]
-cleis-core.workspace = true
-cleis-crypto = { workspace = true, features = ["rs256"] }
+seamline-proto.workspace = true
+seamline-crypto = { workspace = true, features = ["rs256"] }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -38,7 +38,7 @@ if-addrs = "0.15"
 windows-service = "0.8"
 
 [dev-dependencies]
-cleis-net.workspace = true
+seamline-net.workspace = true
 
 [lints]
 workspace = true

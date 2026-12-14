@@ -2,22 +2,22 @@
 //! operations from the same starting file end in the same state; rights are checked as on a
 //! server; an invitation is proven without its code ever being in an operation.
 
-use cleis_core::org::*;
-use cleis_crypto::{KeyPair, SigningKeyPair, sha256};
-use cleis_server::App;
-use cleis_server::local::{Replay, call, invite_proof};
+use seamline_crypto::{KeyPair, SigningKeyPair, sha256};
+use seamline_proto::org::*;
+use seamline_server::App;
+use seamline_server::local::{Replay, call, invite_proof};
 use std::path::Path;
 use std::sync::Arc;
 
 struct Op {
-    member: Option<cleis_core::MemberId>,
+    member: Option<seamline_proto::MemberId>,
     at: i64,
     seed: [u8; 32],
     path: &'static str,
     body: Vec<u8>,
 }
 
-fn run(app: &Arc<App>, op: &Op) -> cleis_server::local::Answer {
+fn run(app: &Arc<App>, op: &Op) -> seamline_server::local::Answer {
     call(
         app,
         Replay {
@@ -32,7 +32,7 @@ fn run(app: &Arc<App>, op: &Op) -> cleis_server::local::Answer {
     )
 }
 
-fn state(app: &Arc<App>, member: cleis_core::MemberId) -> State {
+fn state(app: &Arc<App>, member: seamline_proto::MemberId) -> State {
     let a = call(
         app,
         Replay {
@@ -54,7 +54,7 @@ fn copy_db(from: &Arc<App>, to: &Path) {
     let conn = from.db.lock().unwrap();
     conn.execute(
         "VACUUM INTO ?1",
-        [to.join(cleis_server::DB_FILE).to_string_lossy().as_ref()],
+        [to.join(seamline_server::DB_FILE).to_string_lossy().as_ref()],
     )
     .unwrap();
 }
@@ -128,7 +128,7 @@ fn copies_agree_and_rights_hold() {
     hjoin.signature = hugo_sign.sign(JOIN_DOMAIN, &hjoin.signed_bytes());
     hjoin.proof = invite_proof(&token)
         .sign(
-            cleis_server::local::INVITE_PROOF_DOMAIN,
+            seamline_server::local::INVITE_PROOF_DOMAIN,
             &hjoin.account_public,
         )
         .to_vec();
@@ -200,7 +200,7 @@ fn copies_agree_and_rights_hold() {
     other.account_public = stranger.public().0;
     other.proof = invite_proof(&[9u8; 10])
         .sign(
-            cleis_server::local::INVITE_PROOF_DOMAIN,
+            seamline_server::local::INVITE_PROOF_DOMAIN,
             &other.account_public,
         )
         .to_vec();

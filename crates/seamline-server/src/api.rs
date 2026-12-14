@@ -1,4 +1,4 @@
-//! Requests of the server protocol (`cleis_core::org`). Every request but `hello`, `join`,
+//! Requests of the server protocol (`seamline_proto::org`). Every request but `hello`, `join`,
 //! `challenge` and `session` carries a session token; the caller's role decides what passes.
 
 use crate::local::{now, random_bytes};
@@ -7,10 +7,10 @@ use axum::extract::{DefaultBodyLimit, FromRequestParts, State};
 use axum::http::{StatusCode, request::Parts};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use cleis_core::org::*;
-use cleis_core::{MemberId, SpaceId};
-use cleis_crypto::{VerifyingKey, hex, sha256, verify};
 use rusqlite::{Connection, OptionalExtension, params};
+use seamline_crypto::{VerifyingKey, hex, sha256, verify};
+use seamline_proto::org::*;
+use seamline_proto::{MemberId, SpaceId};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -1135,7 +1135,7 @@ async fn challenge(State(app): State<Arc<App>>) -> Res<Challenge> {
 /// Checks a 6-digit code against `secret`, refusing a code already used (`last` time step).
 fn check_code(secret: &str, code: &str, last: i64, t: i64) -> Option<i64> {
     let digits: String = code.chars().filter(char::is_ascii_digit).collect();
-    let totp = cleis_core::totp::Totp::from_base32(secret).ok()?;
+    let totp = seamline_proto::totp::Totp::from_base32(secret).ok()?;
     let step = t.div_euclid(30);
     [-1, 0, 1]
         .into_iter()
@@ -1184,7 +1184,7 @@ async fn session(
                 throttle(&app, &peer, true)?;
                 return Err(ApiErr::unauthorized(
                     "wrong_code",
-                    "This is not the account set up for Cleis.",
+                    "This is not the account set up for this organization.",
                 ));
             }
             (m, true)
@@ -1682,9 +1682,9 @@ async fn reset_step(
 // ---------- Accessing the organization (D-79, D-98) ----------
 
 /// What the member is asked, for the `pin_*` refusals.
-fn asked(rule: &cleis_core::org::AccessRule) -> &'static str {
+fn asked(rule: &seamline_proto::org::AccessRule) -> &'static str {
     match rule.with {
-        cleis_core::org::AccessWith::Pin => "Enter the organization's PIN.",
+        seamline_proto::org::AccessWith::Pin => "Enter the organization's PIN.",
         _ => "Enter the organization's password.",
     }
 }
@@ -1725,7 +1725,7 @@ fn pin_check(
     }
     let policy = db::policy(conn);
     let rule = policy.access;
-    let Some(stored) = db::meta_json::<cleis_core::org::AccessSecret>(conn, "pin")
+    let Some(stored) = db::meta_json::<seamline_proto::org::AccessSecret>(conn, "pin")
         .filter(|_| rule.has_secret() && crate::local::replaying().is_none())
     else {
         return Ok(());
@@ -1747,7 +1747,7 @@ fn pin_check(
             return Err(ApiErr::access("pin_locked", LOCKED, &rule));
         }
         let left = rule.tries.saturating_sub(fails);
-        let what = if rule.with == cleis_core::org::AccessWith::Pin {
+        let what = if rule.with == seamline_proto::org::AccessWith::Pin {
             "PIN"
         } else {
             "password"
@@ -1784,7 +1784,7 @@ const LOCKED: &str = "Too many wrong tries. Ask an admin to unlock your access."
 async fn set_access(
     State(app): State<Arc<App>>,
     caller: Caller,
-    Json(req): Json<cleis_core::org::AccessSecret>,
+    Json(req): Json<seamline_proto::org::AccessSecret>,
 ) -> Res<PushReply> {
     caller.can(Perm::Rules)?;
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -1819,7 +1819,7 @@ async fn set_access(
 async fn check_access(
     State(app): State<Arc<App>>,
     caller: Caller,
-    Json(req): Json<cleis_core::org::AccessCheck>,
+    Json(req): Json<seamline_proto::org::AccessCheck>,
 ) -> Res<PushReply> {
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     let m = member(&conn, caller.id)?.ok_or_else(|| ApiErr::not_found("member"))?;
@@ -1831,12 +1831,12 @@ async fn check_access(
 async fn set_logo(
     State(app): State<Arc<App>>,
     caller: Caller,
-    Json(req): Json<cleis_core::org::LogoSet>,
+    Json(req): Json<seamline_proto::org::LogoSet>,
 ) -> Res<PushReply> {
     caller.can(Perm::Rules)?;
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     match &req.png {
-        Some(png) if png.len() > cleis_core::org::LOGO_MAX || !png.starts_with(b"\x89PNG") => {
+        Some(png) if png.len() > seamline_proto::org::LOGO_MAX || !png.starts_with(b"\x89PNG") => {
             return Err(ApiErr::bad("The logo is a PNG of at most 96 KB."));
         }
         Some(png) => db::meta_set(&conn, "logo", png)?,
@@ -1853,7 +1853,7 @@ async fn set_logo(
 async fn delete_org(
     State(app): State<Arc<App>>,
     caller: Caller,
-    Json(req): Json<cleis_core::org::OrgDelete>,
+    Json(req): Json<seamline_proto::org::OrgDelete>,
 ) -> Res<PushReply> {
     if !caller.role.is_super() {
         return Err(ApiErr::forbidden("Only an Admin deletes the organization."));
@@ -2007,7 +2007,7 @@ fn missing_keys(
     Ok(out)
 }
 
-async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<cleis_core::org::State> {
+async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<seamline_proto::org::State> {
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     let me = member(&conn, caller.id)?.ok_or_else(|| ApiErr::not_found("member"))?;
     let manage = caller.role.can(Perm::Manage);
@@ -2213,7 +2213,7 @@ async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<cleis_core::o
     } else {
         0
     };
-    Ok(Json(cleis_core::org::State {
+    Ok(Json(seamline_proto::org::State {
         org: org_info(&conn, &app.cert)?,
         me: view(&conn, &me)?,
         roles: db::roles(&conn),
@@ -2292,7 +2292,7 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
     let mut bytes = 0usize;
     if let Some(cut) = rows.iter().position(|r| {
         bytes += r.0.sealed.len();
-        bytes > cleis_core::org::PULL_BYTES
+        bytes > seamline_proto::org::PULL_BYTES
     }) {
         let keep = cut.max(1);
         if keep < rows.len() {
@@ -2327,7 +2327,7 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
             if out.iter().any(|o| o.kind == r.kind && o.id == r.id) {
                 continue;
             }
-            if bytes + r.sealed.len() > cleis_core::org::PULL_BYTES && !out.is_empty() {
+            if bytes + r.sealed.len() > seamline_proto::org::PULL_BYTES && !out.is_empty() {
                 stopped = Some(());
                 break;
             }
@@ -2380,7 +2380,7 @@ async fn push(
         let refuse = |refused: &mut Vec<(String, String)>| {
             refused.push((row.kind.clone(), row.id.clone()));
         };
-        if !cleis_core::is_record_kind(&row.kind)
+        if !seamline_proto::is_record_kind(&row.kind)
             || !has_key(&conn, row.space, caller.id)?
             || key_gen(&conn, row.space)? != Some(row.key_gen)
         {
@@ -3337,7 +3337,7 @@ async fn groups_done(
 /// When a code made at `at` stops working (mockup 58a): `days` (1 to 365, default 7) or never.
 fn invite_expiry(at: i64, days: Option<u32>, forever: bool) -> i64 {
     if forever {
-        cleis_core::org::NO_EXPIRY
+        seamline_proto::org::NO_EXPIRY
     } else {
         at + i64::from(days.unwrap_or(INVITE_DAYS as u32).clamp(1, 365)) * 86_400
     }
@@ -3348,7 +3348,7 @@ fn invite_expiry(at: i64, days: Option<u32>, forever: bool) -> i64 {
 async fn device_invite(
     State(app): State<Arc<App>>,
     caller: Caller,
-    Json(req): Json<cleis_core::org::DeviceInvite>,
+    Json(req): Json<seamline_proto::org::DeviceInvite>,
 ) -> Res<InviteReply> {
     caller.full()?;
     if crate::local::replaying().is_some() {
@@ -3448,7 +3448,7 @@ async fn renew_invite(
             )
             .optional()?
             .ok_or_else(|| ApiErr::not_found("No such invitation."))?;
-        let until = if expires == cleis_core::org::NO_EXPIRY {
+        let until = if expires == seamline_proto::org::NO_EXPIRY {
             expires
         } else {
             t + (expires - created).max(86_400)
@@ -3573,7 +3573,7 @@ fn events(conn: &Connection) -> rusqlite::Result<Vec<Event>> {
     let out = st
         .query_map([], |r| r.get::<_, String>(0))?
         .filter_map(|r| r.ok())
-        .filter_map(|s| serde_json::from_str::<cleis_core::journal::Record>(&s).ok())
+        .filter_map(|s| serde_json::from_str::<seamline_proto::journal::Record>(&s).ok())
         .filter_map(|r| {
             let mut e: Event = serde_json::from_slice(&r.payload).ok()?;
             e.seq = r.seq;
@@ -3675,7 +3675,7 @@ async fn restore(
         }
         if db::meta_get(&other, "cert")? != db::meta_get(&conn, "cert")? {
             return Err(ApiErr::bad(
-                "This backup was made with another server key: restore it with `cleis-server restore`.",
+                "This backup was made with another server key: restore it with `seamline-server restore`.",
             ));
         }
         // Audit S-18: its activity log must verify (signatures and chain), as this one does.
@@ -3763,13 +3763,13 @@ async fn restore(
 async fn next_number(
     State(app): State<Arc<App>>,
     caller: Caller,
-    Json(req): Json<cleis_core::org::NextNumber>,
-) -> Res<cleis_core::org::NumberReply> {
+    Json(req): Json<seamline_proto::org::NextNumber>,
+) -> Res<seamline_proto::org::NumberReply> {
     caller.full()?;
     if !caller.role.can(Perm::Edit) {
         return Err(ApiErr::forbidden("Your role does not allow adding items."));
     }
-    if !cleis_core::org::counter_name_ok(&req.name) {
+    if !seamline_proto::org::counter_name_ok(&req.name) {
         return Err(ApiErr::bad("Bad counter name."));
     }
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -3780,7 +3780,7 @@ async fn next_number(
         rusqlite::params![req.name, req.floor],
         |r| r.get(0),
     )?;
-    Ok(Json(cleis_core::org::NumberReply { value }))
+    Ok(Json(seamline_proto::org::NumberReply { value }))
 }
 
 async fn publish_calendar(
@@ -4074,7 +4074,7 @@ async fn reserve(
 async fn escrow(
     State(app): State<Arc<App>>,
     caller: Caller,
-    Json(req): Json<cleis_core::org::Escrow>,
+    Json(req): Json<seamline_proto::org::Escrow>,
 ) -> Res<PushReply> {
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     if !is_reserved(&conn, req.space)? {

@@ -3,8 +3,8 @@
 //! issuer, audience, expiry, verified e-mail and its domain — and binds or matches the account.
 
 use crate::config::Oidc;
-use cleis_core::org::Method;
 use data_encoding::BASE64URL_NOPAD as B64;
+use seamline_proto::org::Method;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -182,7 +182,7 @@ pub fn verify(provider: &Oidc, token: &str, now: i64, cache: &KeyCache) -> Resul
                 return false;
             };
             let input = &token[..h.len() + 1 + p.len()];
-            cleis_crypto::verify_rs256(&n, &e, input.as_bytes(), &sig).is_ok()
+            seamline_crypto::verify_rs256(&n, &e, input.as_bytes(), &sig).is_ok()
         });
     if !signed {
         return Err("signature refused".into());

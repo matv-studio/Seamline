@@ -1,46 +1,46 @@
-# Cleis server — installation
+# Seamline server — installation
 
-One program, `cleis-server`, for Linux, Windows and macOS, or a container. The apps trust it by
+One program, `seamline-server`, for Linux, Windows and macOS, or a container. The apps trust it by
 the certificate pinned in each invitation code: any network works (VPN address, local network,
 Internet), with no certificate authority and no domain name.
 
-The server archive of a version (`Cleis-Server-<version>-<commit>.zip`) holds it for Linux
+The server archive of a version (`Seamline-Server-<version>-<commit>.zip`) holds it for Linux
 (`linux-x64`, `linux-arm64`, static: any distribution), Windows (`windows-x64`) and QNAP
 (`qnap`): no need to install the app on the server. On Windows, unzip it, then run
-`windows-x64\cleis-server.exe` from an administrator terminal (sections 1 and 2); `install` copies
-it to `%ProgramFiles%\Cleis Server` and opens the port in the Windows firewall.
+`windows-x64\seamline-server.exe` from an administrator terminal (sections 1 and 2); `install` copies
+it to `%ProgramFiles%\Seamline Server` and opens the port in the Windows firewall.
 
 ## 1. Create the organization
 
 ```
-cleis-server init --data DATA --org "Example Studio" [--listen 0.0.0.0:8443]
+seamline-server init --data DATA --org "Example Studio" [--listen 0.0.0.0:8443]
 ```
 
 It prints the first administrator's invitation code (valid 7 days). In Cleis: first launch →
 *Join an organization*, or Settings › Organization, with the server's address and the code.
 
-`DATA` holds `server.db` and `cleis-server.toml` (addresses, automatic backups, SMS, Google /
-Microsoft sign-in). Without `--data`: `CLEIS_DATA`, else `/var/lib/cleis-server`
-(Linux), `/Library/Application Support/Cleis Server` (macOS), `%ProgramData%\Cleis Server`
+`DATA` holds `server.db` and `seamline-server.toml` (addresses, automatic backups, SMS, Google /
+Microsoft sign-in). Without `--data`: `SEAMLINE_DATA`, else `/var/lib/seamline-server`
+(Linux), `/Library/Application Support/Seamline Server` (macOS), `%ProgramData%\Seamline Server`
 (Windows).
 
 ## 2. Start it with the system
 
 | System | Command (as administrator) |
 | --- | --- |
-| Linux (systemd) | `sudo cleis-server install --data DATA` |
-| macOS (launchd) | `sudo cleis-server install --data DATA` |
-| Windows (service) | `cleis-server install --data DATA` in an administrator terminal |
+| Linux (systemd) | `sudo seamline-server install --data DATA` |
+| macOS (launchd) | `sudo seamline-server install --data DATA` |
+| Windows (service) | `seamline-server install --data DATA` in an administrator terminal |
 | Docker | `docker compose -f deploy/compose.yaml up -d` |
 
-`--print` shows the service file without installing it. `cleis-server uninstall` removes the
-service and keeps the data. Windows: the service runs a copy in `%ProgramFiles%\Cleis Server`,
+`--print` shows the service file without installing it. `seamline-server uninstall` removes the
+service and keeps the data. Windows: the service runs a copy in `%ProgramFiles%\Seamline Server`,
 and the data folder keeps only SYSTEM, the Administrators and the account that made it. Linux:
-when the data folder belongs to root, the service runs as a `cleis-server` system account that
-`install` creates. `cleis-server status --data DATA` fails when nothing answers on this computer
+when the data folder belongs to root, the service runs as a `seamline-server` system account that
+`install` creates. `seamline-server status --data DATA` fails when nothing answers on this computer
 (Docker's health check).
 
-To try without installing: `cleis-server run --data DATA`.
+To try without installing: `seamline-server run --data DATA`.
 
 ## 3. Network
 
@@ -51,19 +51,19 @@ apps check the server's own certificate).
 ## 4. Backups
 
 Automatic copies of the server file every 24 h in `DATA/backups` (30 kept), set in
-`cleis-server.toml`. By hand: `cleis-server backup --data DATA [--to DIR]`. To put one back:
-stop the server, `cleis-server restore --data DATA FILE`, start it again. Admins can also back up
+`seamline-server.toml`. By hand: `seamline-server backup --data DATA [--to DIR]`. To put one back:
+stop the server, `seamline-server restore --data DATA FILE`, start it again. Admins can also back up
 and restore from the app (Settings › Sync & backups › the organization).
 
 Items are sealed by the apps: the server and its copies never hold a key that opens them. The
 server file and its copies hold the server's key and the members' authenticator keys, in clear:
-the backups folder can be set anywhere in `cleis-server.toml`, so choose who can read it. From the app, a restore is refused when the copy's
+the backups folder can be set anywhere in `seamline-server.toml`, so choose who can read it. From the app, a restore is refused when the copy's
 activity log does not verify, and members removed since the copy stay removed.
 
 ## 5. Second sign-in step
 
 The authenticator app always works. The other methods appear in Security policy once the server
-can carry them out; add the section to `cleis-server.toml`, then restart the server.
+can carry them out; add the section to `seamline-server.toml`, then restart the server.
 
 - **SMS**: `[sms]` with the gateway's `url`, `method`, `headers` and `body`; `{to}`, `{code}` and
   `{text}` are replaced (JSON or form bodies are escaped). Any gateway reached by HTTPS works.

@@ -2,10 +2,10 @@
 //! what: member names and e-mail addresses, roles, public keys, the activity log (item names in
 //! it sealed for the admins), authenticator keys of the members who set one up.
 
-use cleis_core::journal::{Chain, DeviceId, Record};
-use cleis_core::org::{Event, Integrity, Policy, Role};
-use cleis_crypto::SigningKeyPair;
 use rusqlite::{Connection, OptionalExtension, params};
+use seamline_crypto::SigningKeyPair;
+use seamline_proto::journal::{Chain, DeviceId, Record};
+use seamline_proto::org::{Event, Integrity, Policy, Role};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
@@ -177,7 +177,7 @@ pub fn policy(conn: &Connection) -> Policy {
 
 pub fn roles(conn: &Connection) -> Vec<Role> {
     meta_json(conn, "roles")
-        .map(cleis_core::org::upgrade_roles)
+        .map(seamline_proto::org::upgrade_roles)
         .unwrap_or_else(Role::defaults)
 }
 
@@ -207,7 +207,7 @@ impl Log {
         let device = match meta_get(conn, "log_device")? {
             Some(b) => DeviceId(b.try_into().unwrap_or([0; 16])),
             None => {
-                let d: [u8; 16] = cleis_crypto::random_bytes().expect("random");
+                let d: [u8; 16] = seamline_crypto::random_bytes().expect("random");
                 meta_set(conn, "log_device", &d)?;
                 DeviceId(d)
             }
@@ -256,7 +256,7 @@ impl Log {
         Ok(())
     }
 
-    pub fn verifying_key(&self) -> cleis_crypto::VerifyingKey {
+    pub fn verifying_key(&self) -> seamline_crypto::VerifyingKey {
         SigningKeyPair::from_secret_bytes(self.secret).verifying_key()
     }
 
@@ -290,7 +290,7 @@ impl Log {
             .collect();
         let total: i64 = conn.query_row("SELECT count(*) FROM log", [], |r| r.get(0))?;
         let mut hashes = Default::default();
-        let (n, problems) = cleis_core::journal::verify_chain(
+        let (n, problems) = seamline_proto::journal::verify_chain(
             self.device,
             &recs,
             &self.verifying_key(),
@@ -352,7 +352,7 @@ pub fn prune_log(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
 /// Servers made before the Super Admin role (D-60): the role list gets it, and the earliest admin
 /// becomes Super Admin if nobody is.
 pub fn migrate_roles(conn: &Connection) -> rusqlite::Result<()> {
-    use cleis_core::org::{ADMIN, SUPER_ADMIN};
+    use seamline_proto::org::{ADMIN, SUPER_ADMIN};
     let mut roles = roles(conn);
     if !roles.iter().any(|r| r.id == SUPER_ADMIN) {
         let d = Role::defaults();

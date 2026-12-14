@@ -2,11 +2,11 @@
 //! signing in, sharing a space, pushing and pulling sealed rows, rights, verification codes,
 //! revocation, re-encryption, the activity log and backups.
 
-use cleis_core::org::*;
-use cleis_core::{MemberId, SpaceId};
-use cleis_crypto::{KeyPair, SigningKeyPair, SymmetricKey, seal, unwrap_key, wrap_key};
-use cleis_net::{Client, NetError, Trust};
-use cleis_server::App;
+use seamline_crypto::{KeyPair, SigningKeyPair, SymmetricKey, seal, unwrap_key, wrap_key};
+use seamline_net::{Client, NetError, Trust};
+use seamline_proto::org::*;
+use seamline_proto::{MemberId, SpaceId};
+use seamline_server::App;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -31,7 +31,7 @@ impl Server {
             rt.block_on(async move {
                 let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 atx.send(l.local_addr().unwrap().to_string()).unwrap();
-                cleis_server::serve(app, l, async {
+                seamline_server::serve(app, l, async {
                     let _ = rx.await;
                 })
                 .await
@@ -150,7 +150,7 @@ fn row(space: SpaceId, key: &SymmetricKey, id: &str, text: &str, changed: i64, g
 }
 
 fn tempdir() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("cleis-server-test-{}", uuid::Uuid::new_v4()));
+    let d = std::env::temp_dir().join(format!("seamline-server-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -302,7 +302,7 @@ fn organization_flow() {
                     space: p.space,
                     member: p.member,
                     wrapped: wrap_key(
-                        &cleis_crypto::PublicKey(p.account_public),
+                        &seamline_crypto::PublicKey(p.account_public),
                         &k1,
                         general.0.as_bytes(),
                     )
@@ -442,8 +442,8 @@ fn organization_flow() {
         .unwrap_err();
     assert_eq!(e.code(), Some("setup_code"));
     let setup: CodeSetup = hugo.client.call("/v1/me/code", &()).unwrap();
-    let totp = cleis_core::totp::Totp::from_base32(&setup.secret).unwrap();
-    let now = cleis_core::now();
+    let totp = seamline_proto::totp::Totp::from_base32(&setup.secret).unwrap();
+    let now = seamline_proto::now();
     let _: SessionReply = hugo
         .client
         .call(
@@ -488,8 +488,12 @@ fn organization_flow() {
                 space: Some(general),
                 item: Some("entry/a".into()),
                 detail: Some(
-                    cleis_crypto::seal_to(&org.public(), DETAIL_CONTEXT, b"{\"item\":\"Figma\"}")
-                        .unwrap(),
+                    seamline_crypto::seal_to(
+                        &org.public(),
+                        DETAIL_CONTEXT,
+                        b"{\"item\":\"Figma\"}",
+                    )
+                    .unwrap(),
                 ),
             },
         )
@@ -519,7 +523,7 @@ fn organization_flow() {
         )
         .unwrap();
     assert_eq!(page.events.len(), 1);
-    let detail = cleis_crypto::open_from(
+    let detail = seamline_crypto::open_from(
         &org,
         DETAIL_CONTEXT,
         page.events[0].detail.as_ref().unwrap(),
@@ -942,7 +946,7 @@ fn organization_flow() {
     let tampered = {
         let f = tempdir().join("copy.db");
         std::fs::write(&f, &backup.body).unwrap();
-        let c = cleis_server::db::open(&f).unwrap();
+        let c = seamline_server::db::open(&f).unwrap();
         c.execute_batch(
             "DELETE FROM log WHERE seq = (SELECT min(seq) + 1 FROM log);
              PRAGMA wal_checkpoint(TRUNCATE);",
@@ -962,14 +966,14 @@ fn organization_flow() {
     let next: [u8; 32] = info.next_cert.unwrap().try_into().unwrap();
     let dir = srv.stop();
     {
-        let conn = cleis_server::db::open(&dir.join(cleis_server::DB_FILE)).unwrap();
-        let c = cleis_server::db::meta_get(&conn, "next_cert")
+        let conn = seamline_server::db::open(&dir.join(seamline_server::DB_FILE)).unwrap();
+        let c = seamline_server::db::meta_get(&conn, "next_cert")
             .unwrap()
             .unwrap();
-        let k = cleis_server::db::meta_get(&conn, "next_cert_key")
+        let k = seamline_server::db::meta_get(&conn, "next_cert_key")
             .unwrap()
             .unwrap();
-        cleis_server::finish_rotation(&conn, &c, &k).unwrap();
+        seamline_server::finish_rotation(&conn, &c, &k).unwrap();
     }
     let srv = Server::start(dir);
     let mut lea2 = Client::new(&srv.addr, Trust::Pinned(vec![info.cert]));
@@ -1000,7 +1004,7 @@ fn second_steps() {
     let dir = tempdir();
     let code = App::init(&dir, "Example Studio", &[]).unwrap();
     std::fs::write(
-        dir.join("cleis-server.toml"),
+        dir.join("seamline-server.toml"),
         r#"
 [smtp]
 host = "smtp.example-studio.com"
@@ -1022,7 +1026,7 @@ max_token_age = 3_000_000_000
     app.capture_codes();
     app.keys.put(
         "https://idp.example-idp.com",
-        vec![cleis_server::oidc::Jwk {
+        vec![seamline_server::oidc::Jwk {
             kid: "k1".into(),
             kty: "RSA".into(),
             n: "ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddxHmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMsD1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSHSXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ".into(),
@@ -1113,7 +1117,7 @@ max_token_age = 3_000_000_000
     assert_eq!(lea.sign_in(None).unwrap_err().code(), Some("code_sent"));
     assert_eq!(
         last().to,
-        cleis_server::delivery::To::Phone("+33699000012".into())
+        seamline_server::delivery::To::Phone("+33699000012".into())
     );
     let n = app.sent_codes().len();
     assert_eq!(lea.sign_in(None).unwrap_err().code(), Some("code_sent"));
@@ -1292,7 +1296,7 @@ fn organization_pin() {
         &AccessSecret {
             salt: "00".into(),
             hash: "zz".into(),
-            params: cleis_crypto::KdfParams::default(),
+            params: seamline_crypto::KdfParams::default(),
         },
     );
     assert_eq!(r.unwrap_err().code(), Some("bad_request"));
@@ -1300,7 +1304,7 @@ fn organization_pin() {
         .client
         .call(
             "/v1/policy/access",
-            &cleis_server::new_access_secret("4821").unwrap(),
+            &seamline_server::new_access_secret("4821").unwrap(),
         )
         .unwrap();
     // The admin who set it goes on; the member is asked it.
@@ -1390,7 +1394,7 @@ fn organization_pin() {
     // A member cannot change it.
     let r: Result<PushReply, NetError> = noa.client.call(
         "/v1/policy/access",
-        &cleis_server::new_access_secret("1234").unwrap(),
+        &seamline_server::new_access_secret("1234").unwrap(),
     );
     assert_eq!(r.unwrap_err().code(), Some("forbidden"));
     // A password in place of the PIN (D-98): the old PIN no longer counts, the refusal says a
@@ -1402,7 +1406,7 @@ fn organization_pin() {
         .client
         .call(
             "/v1/policy/access",
-            &cleis_server::new_access_secret("a long organization password").unwrap(),
+            &seamline_server::new_access_secret("a long organization password").unwrap(),
         )
         .unwrap();
     noa.pin = None;
@@ -1726,7 +1730,7 @@ fn sending_set_from_the_app() {
     let srv = Server::start_app(app.clone(), dir);
     let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
     lea.sign_in(None).unwrap();
-    let post = |c: &mut cleis_net::Client, path: &str, body: serde_json::Value| {
+    let post = |c: &mut seamline_net::Client, path: &str, body: serde_json::Value| {
         let r = c
             .send("POST", path, Some(body.to_string().as_bytes()))
             .unwrap();
@@ -1748,8 +1752,8 @@ fn sending_set_from_the_app() {
     assert_eq!(v["sms"]["headers"][0], format!("Authorization: {HIDDEN}"));
     assert!(v.get("smtp").is_none());
     // Written in the file, applied at once: SMS is now a sign-in method.
-    let file = std::fs::read_to_string(app.dir.join("cleis-server.toml")).unwrap();
-    assert!(file.contains("tok-123") && file.starts_with("# Cleis server"));
+    let file = std::fs::read_to_string(app.dir.join("seamline-server.toml")).unwrap();
+    assert!(file.contains("tok-123") && file.starts_with("# Seamline server"));
     assert!(app.config().methods().contains(&Method::Sms));
     let sms = serde_json::json!({"section": "sms", "sms": {
         "url": "https://sms.example-gateway.com/send", "method": "POST",
@@ -1869,7 +1873,7 @@ fn another_computer_of_a_member() {
         .unwrap();
     let _ = org;
     // A code that never expires, for a Member, with a group to join.
-    let group = cleis_core::GroupId::new();
+    let group = seamline_proto::GroupId::new();
     let inv: InviteReply = lea
         .client
         .call(
@@ -1915,7 +1919,7 @@ fn another_computer_of_a_member() {
                         space: p.space,
                         member: p.member,
                         wrapped: wrap_key(
-                            &cleis_crypto::PublicKey(p.account_public),
+                            &seamline_crypto::PublicKey(p.account_public),
                             k,
                             p.space.0.as_bytes(),
                         )
@@ -2021,7 +2025,7 @@ fn another_computer_of_a_member() {
 }
 
 /// Mockup 62 (D-200): the server gives its addresses in `/v1/hello`; an admin switches a card
-/// off and adds a name, kept in `cleis-server.toml`.
+/// off and adds a name, kept in `seamline-server.toml`.
 #[test]
 fn addresses_given_and_chosen() {
     let dir = tempdir();
@@ -2246,7 +2250,7 @@ fn reserved_space_owner() {
                     space: acc,
                     member: noa.member,
                     wrapped: wrap_key(
-                        &cleis_crypto::PublicKey(p.account_public),
+                        &seamline_crypto::PublicKey(p.account_public),
                         &opened,
                         acc.0.as_bytes(),
                     )
@@ -2320,7 +2324,7 @@ fn reserved_space_owner() {
 /// name is refused.
 #[test]
 fn counters_never_repeat() {
-    use cleis_core::org::{NextNumber, NumberReply};
+    use seamline_proto::org::{NextNumber, NumberReply};
     let dir = tempdir();
     let code = App::init(&dir, "Example Studio", &[]).unwrap();
     let srv = Server::start(dir);

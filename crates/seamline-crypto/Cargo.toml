@@ -1,6 +1,6 @@
 [package]
-name = "cleis-crypto"
-description = "Cleis cryptographic building blocks: key derivation, authenticated encryption, key wrapping, signatures"
+name = "seamline-crypto"
+description = "Seamline cryptographic building blocks: key derivation, authenticated encryption, key wrapping, signatures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -11,11 +11,11 @@
 
 #![forbid(unsafe_code)]
 
-use cleis_core::org::ApiError;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
+use seamline_proto::org::ApiError;
 use serde::{Serialize, de::DeserializeOwned};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -85,7 +85,7 @@ impl ServerCertVerifier for Pinned {
         _ocsp: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let hash = cleis_crypto::sha256(end_entity.as_ref());
+        let hash = seamline_crypto::sha256(end_entity.as_ref());
         if let Ok(mut s) = self.seen.lock() {
             *s = Some(hash);
         }
@@ -223,7 +223,7 @@ impl Client {
 
         let body = body.unwrap_or_default();
         let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: Cleis/{}\r\nAccept: application/json\r\nContent-Length: {}\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: Seamline/{}\r\nAccept: application/json\r\nContent-Length: {}\r\n",
             self.address,
             env!("CARGO_PKG_VERSION"),
             body.len()
@@ -285,7 +285,7 @@ impl Client {
         let mut tls = StreamOwned::new(conn, tcp);
         let body = body.unwrap_or_default();
         let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: Cleis/{}\r\nContent-Length: {}\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: Seamline/{}\r\nContent-Length: {}\r\n",
             self.address,
             env!("CARGO_PKG_VERSION"),
             body.len()

@@ -1,10 +1,12 @@
-//! `cleis-server.toml`, in the data folder (D-63). Every setting has a default; the command line
+//! `seamline-server.toml`, in the data folder (D-63). Every setting has a default; the command line
 //! overrides the listening addresses. Written once by `init`, edited by hand afterwards.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const FILE: &str = "cleis-server.toml";
+pub const FILE: &str = "seamline-server.toml";
+/// The configuration's name when the server was part of Cleis (read when it is the only one).
+pub const OLD_FILE: &str = "cleis-server.toml";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -103,8 +105,8 @@ fn default_token_age() -> i64 {
 
 impl Config {
     /// Sign-in methods this server can carry out (the authenticator app always).
-    pub fn methods(&self) -> Vec<cleis_core::org::Method> {
-        use cleis_core::org::Method;
+    pub fn methods(&self) -> Vec<seamline_proto::org::Method> {
+        use seamline_proto::org::Method;
         let mut m = vec![Method::AuthenticatorApp];
         if self.sms.is_some() {
             m.push(Method::Sms);
@@ -119,14 +121,20 @@ impl Config {
         m
     }
 
-    pub fn provider(&self, method: cleis_core::org::Method) -> Option<&Oidc> {
+    pub fn provider(&self, method: seamline_proto::org::Method) -> Option<&Oidc> {
         self.oidc
             .iter()
             .find(|p| crate::oidc::method_of(p) == Some(method))
     }
 
+    /// S-02: a data folder made when the server was part of Cleis keeps its `cleis-server.toml`.
     pub fn path(data: &Path) -> PathBuf {
-        data.join(FILE)
+        let old = data.join(OLD_FILE);
+        if !data.join(FILE).exists() && old.exists() {
+            old
+        } else {
+            data.join(FILE)
+        }
     }
 
     /// Reads the data folder's configuration; defaults when there is none.
@@ -146,7 +154,7 @@ impl Config {
         }
         let body = toml::to_string_pretty(&c).unwrap_or_default();
         let text = format!(
-            "# Cleis server configuration (D-63). Restart the server after a change.\n\
+            "# Seamline server configuration (D-63). Restart the server after a change.\n\
              # listen: addresses to serve on (a VPN address, 0.0.0.0:8443 for every interface…).\n\
              # [backups]: automatic copies of the server file; dir relative to this folder.\n\
              # [addresses]: given to members' apps (set from Settings › Server): off = cards'\n\
@@ -154,7 +162,7 @@ impl Config {
              #\n\
              # Optional sections:\n\
              # [sms]   url = \"https://sms.example-gateway.com/send?to={{to}}\"  method = \"POST\"\n\
-             #         headers = [\"Authorization: Bearer …\"]  body = \"Cleis code: {{code}}\"\n\
+             #         headers = [\"Authorization: Bearer …\"]  body = \"Code: {{code}}\"\n\
              #         ({{to}}, {{code}}, {{text}} are replaced; JSON or form bodies are escaped)\n\
              # [[oidc]] name = \"google\"  issuer = \"https://accounts.google.com\"\n\
              #          client_id = \"….apps.googleusercontent.com\"  client_secret = \"…\"\n\
@@ -177,8 +185,8 @@ impl Config {
             .map(|l| format!("{l}\n"))
             .collect();
         let head = if head.trim().is_empty() {
-            "# Cleis server configuration (D-63). SMS and Google / Microsoft sign-in can also be\n\
-             # set from Cleis (Settings › Server).\n\n"
+            "# Seamline server configuration (D-63). SMS and Google / Microsoft sign-in can also be\n\
+             # set from the app (Cleis: Settings › Server).\n\n"
                 .to_owned()
         } else {
             head
@@ -204,7 +212,7 @@ mod tests {
 
     #[test]
     fn defaults_and_round_trip() {
-        let d = std::env::temp_dir().join(format!("cleis-cfg-{}", uuid::Uuid::new_v4()));
+        let d = std::env::temp_dir().join(format!("seamline-cfg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(Config::load(&d).unwrap(), Config::default());
         Config::write_default(&d, &["10.8.0.1:8443".into()]).unwrap();

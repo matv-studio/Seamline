@@ -3,7 +3,7 @@
 //! `/v1/hello`; an app switches to one that answers with the same certificate.
 
 use crate::config::Config;
-use cleis_core::org::{ServerAddress, ServerAddresses};
+use seamline_proto::org::{ServerAddress, ServerAddresses};
 use std::net::IpAddr;
 
 /// Cards of containers and virtual bridges: never a way to the server.

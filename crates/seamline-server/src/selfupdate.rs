@@ -2,7 +2,7 @@
 //! server reads that release on GitHub, checks the server archive against `SHA256SUMS`, takes
 //! out the file meant for this machine, puts it in its own place and starts again.
 //!
-//! - QNAP: the package (`qnap/CleisServer_<v>_<arch>.qpkg`) is installed the way App Center
+//! - QNAP: the package (`qnap/SeamlineServer_<v>_<arch>.qpkg`) is installed the way App Center
 //!   does, in a process of its own (it stops this server and starts the new one).
 //! - Linux, macOS: the program is replaced (written beside, then renamed over) and run again in
 //!   this process (`exec`), with the same arguments.
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Where GitHub's API and downloads are read (a test serves its own).
-pub const GITHUB_API: &str = "https://api.github.com/repos/matv-studio/Cleis";
+pub const GITHUB_API: &str = "https://api.github.com/repos/matv-studio/Seamline";
 
 /// What the update is doing, read by `GET /v1/server-update`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -100,16 +100,16 @@ pub fn entry_for(os: &str, arch: &str, qnap: bool) -> Result<String, String> {
     let qarch = match arch {
         "x86_64" => "x86_64",
         "aarch64" => "arm_64",
-        other => return Err(format!("No Cleis Server for this processor ({other})")),
+        other => return Err(format!("No Seamline Server for this processor ({other})")),
     };
     Ok(match (os, qnap) {
         ("linux", true) => format!("qnap/_{qarch}.qpkg"),
-        ("linux", false) if arch == "x86_64" => "linux-x64/cleis-server".into(),
-        ("linux", false) => "linux-arm64/cleis-server".into(),
-        ("macos", _) if arch == "x86_64" => "macos-x64/cleis-server".into(),
-        ("macos", _) => "macos-arm64/cleis-server".into(),
-        ("windows", _) if arch == "x86_64" => "windows-x64/cleis-server.exe".into(),
-        _ => return Err(format!("No Cleis Server for {os} on {arch}")),
+        ("linux", false) if arch == "x86_64" => "linux-x64/seamline-server".into(),
+        ("linux", false) => "linux-arm64/seamline-server".into(),
+        ("macos", _) if arch == "x86_64" => "macos-x64/seamline-server".into(),
+        ("macos", _) => "macos-arm64/seamline-server".into(),
+        ("windows", _) if arch == "x86_64" => "windows-x64/seamline-server.exe".into(),
+        _ => return Err(format!("No Seamline Server for {os} on {arch}")),
     })
 }
 
@@ -127,7 +127,7 @@ pub fn find_in_zip(bytes: &[u8], wanted: &str) -> Result<Vec<u8>, String> {
     named_in_zip(bytes, wanted).map(|(_, b)| b)
 }
 
-/// The same, with the file's place in the archive (`qnap/CleisServer_0.4.6_x86_64.qpkg`): the
+/// The same, with the file's place in the archive (`qnap/SeamlineServer_0.4.6_x86_64.qpkg`): the
 /// log names the file taken out, not the pattern looked for (14/12/2026: `qnap/_x86_64.qpkg`).
 pub fn named_in_zip(bytes: &[u8], wanted: &str) -> Result<(String, Vec<u8>), String> {
     use std::io::Read;
@@ -178,7 +178,7 @@ fn get_noting(url: &str, progress: bool) -> Result<Vec<u8>, String> {
         .get(url)
         .header(
             "User-Agent",
-            concat!("cleis-server/", env!("CARGO_PKG_VERSION")),
+            concat!("seamline-server/", env!("CARGO_PKG_VERSION")),
         )
         .header("Accept", "application/octet-stream, application/json")
         .call()
@@ -249,7 +249,7 @@ pub fn fetch_and_stage(api: &str, version: &str) -> Result<Restart, String> {
             .map(|a| (a.name.clone(), a.browser_download_url.clone()))
     };
     let (_, sums_url) = url(&|n| n == "SHA256SUMS").ok_or("SHA256SUMS missing")?;
-    let (zip_name, zip_url) = url(&|n| n.starts_with("Cleis-Server-") && n.ends_with(".zip"))
+    let (zip_name, zip_url) = url(&|n| n.starts_with("Seamline-Server-") && n.ends_with(".zip"))
         .ok_or("The server archive is missing from this version")?;
     let sums = String::from_utf8_lossy(&get(&sums_url)?).into_owned();
     note(&format!("downloading {zip_name}"));
@@ -259,7 +259,7 @@ pub fn fetch_and_stage(api: &str, version: &str) -> Result<Restart, String> {
         bytes.len() as f64 / 1_048_576.
     ));
     let want = sum_of(&sums, &zip_name).ok_or("The archive is not in SHA256SUMS")?;
-    if cleis_crypto::hex(&cleis_crypto::sha256(&bytes)) != want {
+    if seamline_crypto::hex(&seamline_crypto::sha256(&bytes)) != want {
         return Err("The archive does not match SHA256SUMS: not installed".into());
     }
     note("matches SHA256SUMS");
@@ -290,13 +290,13 @@ pub enum Restart {
 fn stage(exe: &Path, file: &[u8], qnap: bool) -> Result<Restart, String> {
     let dir = exe.parent().ok_or("No folder")?;
     if qnap {
-        let tmp = std::env::temp_dir().join("cleis-update");
+        let tmp = std::env::temp_dir().join("seamline-update");
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        let pkg = tmp.join("CleisServer.qpkg");
+        let pkg = tmp.join("SeamlineServer.qpkg");
         std::fs::write(&pkg, file).map_err(|e| e.to_string())?;
         return Ok(Restart::Package(pkg));
     }
-    let new = dir.join(".cleis-server.new");
+    let new = dir.join(".seamline-server.new");
     std::fs::write(&new, file).map_err(|e| {
         format!("The server cannot write beside its program ({e}): update it over SSH")
     })?;
@@ -329,7 +329,7 @@ pub fn restart(r: Restart) {
             let _ = std::fs::remove_file(&log);
             let script = pkg.with_extension("sh");
             let body = format!(
-                "sleep 2\nsh '{}' > '{}' 2>&1\necho \"CLEIS-EXIT $?\" >> '{}'\n",
+                "sleep 2\nsh '{}' > '{}' 2>&1\necho \"SEAMLINE-EXIT $?\" >> '{}'\n",
                 pkg.display(),
                 log.display(),
                 log.display()
@@ -353,7 +353,7 @@ pub fn restart(r: Restart) {
                 use std::os::unix::process::CommandExt;
                 let args: Vec<String> = std::env::args().skip(1).collect();
                 let e = std::process::Command::new(exe).args(args).exec();
-                eprintln!("cleis-server: could not start the new version: {e}");
+                eprintln!("seamline-server: could not start the new version: {e}");
                 note(&format!("could not start the new version: {e}"));
                 set_failed(&format!("The new version did not start: {e}"));
             }
@@ -365,13 +365,13 @@ pub fn restart(r: Restart) {
                 .args([
                     "-NoProfile",
                     "-Command",
-                    "Start-Sleep 2; Restart-Service CleisServer",
+                    "Start-Sleep 2; Restart-Service SeamlineServer",
                 ])
                 .spawn();
             // Still here a minute later: the service did not restart.
             std::thread::sleep(std::time::Duration::from_secs(60));
             note("the service did not restart");
-            set_failed("The service did not restart: start CleisServer again on the server");
+            set_failed("The service did not restart: start SeamlineServer again on the server");
         }
     }
 }
@@ -392,7 +392,7 @@ fn follow_installer(log: &Path) {
         let text = std::fs::read_to_string(log).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
         for l in lines.iter().skip(seen) {
-            if let Some(code) = l.strip_prefix("CLEIS-EXIT ") {
+            if let Some(code) = l.strip_prefix("SEAMLINE-EXIT ") {
                 // The installer stops this server when it works: give it a moment.
                 std::thread::sleep(std::time::Duration::from_secs(5));
                 note(&format!("[installer] exit {code}"));
@@ -444,10 +444,11 @@ mod tests {
     /// failed, said with its last words; its lines are in the update's log.
     #[test]
     fn installer_that_ends_is_a_failure() {
-        let log = std::env::temp_dir().join(format!("cleis-installer-{}.log", std::process::id()));
+        let log =
+            std::env::temp_dir().join(format!("seamline-installer-{}.log", std::process::id()));
         std::fs::write(
             &log,
-            "Extracting\nNeed root to install the package\nCLEIS-EXIT 1\n",
+            "Extracting\nNeed root to install the package\nSEAMLINE-EXIT 1\n",
         )
         .unwrap();
         set("restarting", "9.9.9", None);
@@ -464,7 +465,7 @@ mod tests {
     fn files_by_machine_and_sums() {
         assert_eq!(
             entry_for("linux", "x86_64", false).unwrap(),
-            "linux-x64/cleis-server"
+            "linux-x64/seamline-server"
         );
         assert_eq!(
             entry_for("linux", "aarch64", true).unwrap(),
@@ -472,16 +473,17 @@ mod tests {
         );
         assert_eq!(
             entry_for("macos", "aarch64", false).unwrap(),
-            "macos-arm64/cleis-server"
+            "macos-arm64/seamline-server"
         );
         assert_eq!(
             entry_for("windows", "x86_64", false).unwrap(),
-            "windows-x64/cleis-server.exe"
+            "windows-x64/seamline-server.exe"
         );
         assert!(entry_for("linux", "arm", false).is_err());
-        let sums = "ABC123  Cleis-Server-0.3.8-1234.zip\ndef  Cleis-0.3.8-windows-x64-setup.exe\n";
+        let sums =
+            "ABC123  Seamline-Server-0.3.8-1234.zip\ndef  Cleis-0.3.8-windows-x64-setup.exe\n";
         assert_eq!(
-            sum_of(sums, "Cleis-Server-0.3.8-1234.zip").as_deref(),
+            sum_of(sums, "Seamline-Server-0.3.8-1234.zip").as_deref(),
             Some("abc123")
         );
         assert_eq!(sum_of(sums, "nothing"), None);
@@ -496,15 +498,15 @@ mod tests {
             let o: zip::write::SimpleFileOptions = Default::default();
             for (n, b) in [
                 (
-                    "Cleis-Server-0.3.8-1/linux-x64/cleis-server",
+                    "Seamline-Server-0.3.8-1/linux-x64/seamline-server",
                     b"x64".as_slice(),
                 ),
                 (
-                    "Cleis-Server-0.3.8-1/qnap/CleisServer_0.3.8_x86_64.qpkg",
+                    "Seamline-Server-0.3.8-1/qnap/SeamlineServer_0.3.8_x86_64.qpkg",
                     b"qpkg",
                 ),
                 (
-                    "Cleis-Server-0.3.8-1/qnap/CleisServer_0.3.8_arm_64.qpkg",
+                    "Seamline-Server-0.3.8-1/qnap/SeamlineServer_0.3.8_arm_64.qpkg",
                     b"qpkg-arm",
                 ),
             ] {
@@ -515,17 +517,17 @@ mod tests {
         }
         let bytes = buf.into_inner();
         assert_eq!(
-            find_in_zip(&bytes, "linux-x64/cleis-server").unwrap(),
+            find_in_zip(&bytes, "linux-x64/seamline-server").unwrap(),
             b"x64"
         );
         assert_eq!(
             find_in_zip(&bytes, "qnap/_arm_64.qpkg").unwrap(),
             b"qpkg-arm"
         );
-        assert!(find_in_zip(&bytes, "macos-arm64/cleis-server").is_err());
+        assert!(find_in_zip(&bytes, "macos-arm64/seamline-server").is_err());
         assert_eq!(
             named_in_zip(&bytes, "qnap/_arm_64.qpkg").unwrap().0,
-            "qnap/CleisServer_0.3.8_arm_64.qpkg"
+            "qnap/SeamlineServer_0.3.8_arm_64.qpkg"
         );
     }
 }

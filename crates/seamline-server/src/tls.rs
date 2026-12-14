@@ -18,11 +18,11 @@ pub struct Identity {
 impl Identity {
     pub fn generate(names: &[String]) -> Result<Self, String> {
         let key = KeyPair::generate_for(&PKCS_ED25519).map_err(|e| e.to_string())?;
-        let mut sans = vec!["cleis-server".to_owned()];
+        let mut sans = vec!["seamline-server".to_owned()];
         sans.extend(names.iter().cloned());
         let mut params = CertificateParams::new(sans).map_err(|e| e.to_string())?;
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, "Cleis server");
+        dn.push(DnType::CommonName, "Seamline server");
         params.distinguished_name = dn;
         params.not_before = rcgen::date_time_ymd(2026, 1, 1);
         params.not_after = rcgen::date_time_ymd(2126, 1, 1);
@@ -34,7 +34,7 @@ impl Identity {
     }
 
     pub fn hash(&self) -> [u8; 32] {
-        cleis_crypto::sha256(&self.cert)
+        seamline_crypto::sha256(&self.cert)
     }
 
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, String> {

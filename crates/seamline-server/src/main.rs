@@ -1,21 +1,21 @@
-//! `cleis-server`: the organization server (D-32, D-63). One binary for Linux, Windows and macOS,
+//! `seamline-server`: the organization server (D-32, D-63). One binary for Linux, Windows and macOS,
 //! or a container; any network (VPN address, local network, Internet): the apps trust it by its
 //! pinned certificate, not by its name.
 //!
 //! ```text
-//! cleis-server init      --data DIR --org NAME [--listen ADDR:PORT]... [--host NAME]...
-//! cleis-server run       --data DIR [--listen ADDR:PORT]...       serve (addresses from cleis-server.toml)
-//! cleis-server install   --data DIR [--print]                       run at start-up as a system service
-//! cleis-server uninstall
-//! cleis-server invite    --data DIR --email E [--name N] [--role ROLE]
-//! cleis-server backup    --data DIR [--to DIR]                      copy the server file now
-//! cleis-server restore   --data DIR FILE                           put a copy back (server stopped)
-//! cleis-server rotate    --data DIR --finish                        switch to the announced certificate now
-//! cleis-server status    --data DIR
+//! seamline-server init      --data DIR --org NAME [--listen ADDR:PORT]... [--host NAME]...
+//! seamline-server run       --data DIR [--listen ADDR:PORT]...       serve (addresses from seamline-server.toml)
+//! seamline-server install   --data DIR [--print]                       run at start-up as a system service
+//! seamline-server uninstall
+//! seamline-server invite    --data DIR --email E [--name N] [--role ROLE]
+//! seamline-server backup    --data DIR [--to DIR]                      copy the server file now
+//! seamline-server restore   --data DIR FILE                           put a copy back (server stopped)
+//! seamline-server rotate    --data DIR --finish                        switch to the announced certificate now
+//! seamline-server status    --data DIR
 //! ```
 
-use cleis_server::config::Config;
-use cleis_server::{App, ServerError, db, finish_rotation};
+use seamline_server::config::Config;
+use seamline_server::{App, ServerError, db, finish_rotation};
 use std::path::{Path, PathBuf};
 
 struct Args {
@@ -34,17 +34,29 @@ struct Args {
 }
 
 fn default_data() -> PathBuf {
-    if let Ok(d) = std::env::var("CLEIS_DATA") {
-        return PathBuf::from(d);
+    // S-02: CLEIS_DATA and the folders of the server when it was part of Cleis still work.
+    for var in ["SEAMLINE_DATA", "CLEIS_DATA"] {
+        if let Ok(d) = std::env::var(var) {
+            return PathBuf::from(d);
+        }
     }
-    if cfg!(windows) {
-        std::env::var("ProgramData")
-            .map(|p| PathBuf::from(p).join("Cleis Server"))
-            .unwrap_or_else(|_| PathBuf::from("data"))
-    } else if cfg!(target_os = "macos") {
-        PathBuf::from("/Library/Application Support/Cleis Server")
+    let place = |name: &str, unix: &str| {
+        if cfg!(windows) {
+            std::env::var("ProgramData")
+                .map(|p| PathBuf::from(p).join(name))
+                .unwrap_or_else(|_| PathBuf::from("data"))
+        } else if cfg!(target_os = "macos") {
+            PathBuf::from("/Library/Application Support").join(name)
+        } else {
+            PathBuf::from(unix)
+        }
+    };
+    let new = place("Seamline Server", "/var/lib/seamline-server");
+    let old = place("Cleis Server", "/var/lib/cleis-server");
+    if !new.join(seamline_server::DB_FILE).exists() && old.join(seamline_server::DB_FILE).exists() {
+        old
     } else {
-        PathBuf::from("/var/lib/cleis-server")
+        new
     }
 }
 
@@ -92,21 +104,21 @@ fn parse() -> Result<Args, String> {
     Ok(a)
 }
 
-const HELP: &str = "Cleis server
+const HELP: &str = "Seamline server
 
-  cleis-server init --data DIR --org NAME [--listen ADDR:PORT]... [--host NAME]...
-  cleis-server run --data DIR [--listen ADDR:PORT]...
-  cleis-server install --data DIR [--print]     start with the system (systemd, launchd, Windows service)
-  cleis-server uninstall
-  cleis-server invite --data DIR --email EMAIL [--name NAME] [--role ROLE]
-  cleis-server backup --data DIR [--to DIR]
-  cleis-server restore --data DIR FILE
-  cleis-server rotate --data DIR --finish
-  cleis-server status --data DIR
-  cleis-server unlock-pin --data DIR
+  seamline-server init --data DIR --org NAME [--listen ADDR:PORT]... [--host NAME]...
+  seamline-server run --data DIR [--listen ADDR:PORT]...
+  seamline-server install --data DIR [--print]     start with the system (systemd, launchd, Windows service)
+  seamline-server uninstall
+  seamline-server invite --data DIR --email EMAIL [--name NAME] [--role ROLE]
+  seamline-server backup --data DIR [--to DIR]
+  seamline-server restore --data DIR FILE
+  seamline-server rotate --data DIR --finish
+  seamline-server status --data DIR
+  seamline-server unlock-pin --data DIR
 
-The data folder holds server.db and cleis-server.toml (addresses, backups, e-mail, SMS,
-Google / Microsoft sign-in). Default: CLEIS_DATA, else the system's usual place.";
+The data folder holds server.db and seamline-server.toml (addresses, backups, e-mail, SMS,
+Google / Microsoft sign-in). Default: SEAMLINE_DATA, else the system's usual place.";
 
 fn main() {
     let args = match parse() {
@@ -133,13 +145,13 @@ fn run(a: Args) -> Result<(), ServerError> {
             let app = App::open(&a.data)?;
             let cfg = Config::load(&a.data).map_err(ServerError::Setup)?;
             println!(
-                "Cleis server for {} created in {}",
+                "Seamline server for {} created in {}",
                 a.org.trim(),
                 a.data.display()
             );
             println!(
                 "Certificate: {}",
-                cleis_crypto::fingerprint_of_hash(&app.cert)
+                seamline_crypto::fingerprint_of_hash(&app.cert)
             );
             println!("Listens on: {}", cfg.listen.join(", "));
             println!("First administrator's invitation code (valid 7 days):\n\n    {code}\n");
@@ -170,12 +182,12 @@ fn run(a: Args) -> Result<(), ServerError> {
         }
         "restore" => {
             let file = a.file.ok_or_else(|| {
-                ServerError::Setup("which file? cleis-server restore --data DIR FILE".into())
+                ServerError::Setup("which file? seamline-server restore --data DIR FILE".into())
             })?;
             restore(&a.data, &file)
         }
         "rotate" if a.finish => {
-            let conn = db::open(&a.data.join(cleis_server::DB_FILE))?;
+            let conn = db::open(&a.data.join(seamline_server::DB_FILE))?;
             match (
                 db::meta_get(&conn, "next_cert")?,
                 db::meta_get(&conn, "next_cert_key")?,
@@ -184,7 +196,7 @@ fn run(a: Args) -> Result<(), ServerError> {
                     finish_rotation(&conn, &c, &k)?;
                     println!(
                         "New certificate in use: {}",
-                        cleis_crypto::fingerprint_of_hash(&cleis_crypto::sha256(&c))
+                        seamline_crypto::fingerprint_of_hash(&seamline_crypto::sha256(&c))
                     );
                     Ok(())
                 }
@@ -195,7 +207,7 @@ fn run(a: Args) -> Result<(), ServerError> {
         }
         // D-79: every member locked out by wrong PINs gets in again (the last admin included).
         "unlock-pin" => {
-            let conn = db::open(&a.data.join(cleis_server::DB_FILE))?;
+            let conn = db::open(&a.data.join(seamline_server::DB_FILE))?;
             let n = conn.execute("UPDATE members SET pin_fails = 0 WHERE pin_fails > 0", [])?;
             println!("{n} member(s) unlocked");
             Ok(())
@@ -214,7 +226,7 @@ fn run(a: Args) -> Result<(), ServerError> {
                 "{} members · {} items · certificate {} · listens on {}",
                 n,
                 r,
-                cleis_crypto::fingerprint_of_hash(&app.cert),
+                seamline_crypto::fingerprint_of_hash(&app.cert),
                 cfg.listen.join(", ")
             );
             // Audit X-4: answers only if the server is reached (Docker's health check).
@@ -277,19 +289,19 @@ fn serve_blocking(
             .map(|a| a.to_string())
             .collect();
         println!(
-            "Cleis server listening on {} · certificate {}",
+            "Seamline server listening on {} · certificate {}",
             bound.join(", "),
-            cleis_crypto::fingerprint_of_hash(&app.cert)
+            seamline_crypto::fingerprint_of_hash(&app.cert)
         );
         if let Some(dir) = cfg.backups_dir(data) {
-            tokio::spawn(cleis_server::backup_loop(
+            tokio::spawn(seamline_server::backup_loop(
                 app.clone(),
                 dir,
                 cfg.backups.every_hours,
                 cfg.backups.keep,
             ));
         }
-        cleis_server::serve_all(app, listeners, async move {
+        seamline_server::serve_all(app, listeners, async move {
             match stop {
                 Some(rx) => {
                     let _ = rx.await;
@@ -308,24 +320,24 @@ fn restore(data: &Path, file: &Path) -> Result<(), ServerError> {
     let other = rusqlite::Connection::open(file)?;
     let ok: String = other.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     if ok != "ok" || db::meta_get(&other, "org_id")?.is_none() {
-        return Err(ServerError::Setup("not a Cleis server file".into()));
+        return Err(ServerError::Setup("not a Seamline server file".into()));
     }
     drop(other);
-    let path = data.join(cleis_server::DB_FILE);
+    let path = data.join(seamline_server::DB_FILE);
     if path.exists() {
-        let keep = data.join(format!("{}.before-restore", cleis_server::DB_FILE));
+        let keep = data.join(format!("{}.before-restore", seamline_server::DB_FILE));
         std::fs::rename(&path, &keep)?;
         println!("Previous file kept as {}", keep.display());
     }
     for s in ["-wal", "-shm"] {
-        let _ = std::fs::remove_file(data.join(format!("{}{s}", cleis_server::DB_FILE)));
+        let _ = std::fs::remove_file(data.join(format!("{}{s}", seamline_server::DB_FILE)));
     }
     std::fs::create_dir_all(data)?;
     std::fs::copy(file, &path)?;
     // D-181: a copy taken to move the organization answers here, not "moved" again.
     {
         let conn = rusqlite::Connection::open(&path)?;
-        db::meta_del(&conn, cleis_server::MOVED_TO)?;
+        db::meta_del(&conn, seamline_server::MOVED_TO)?;
     }
     println!("Restored. Start the server again.");
     Ok(())
@@ -345,7 +357,7 @@ pub fn systemd_unit(exe: &Path, data: &Path, user: Option<String>) -> String {
     let user = user.map_or(String::new(), |u| format!("User={u}\n"));
     format!(
         "[Unit]\n\
-         Description=Cleis organization server\n\
+         Description=Seamline organization server\n\
          After=network-online.target\n\
          Wants=network-online.target\n\n\
          [Service]\n\
@@ -366,9 +378,9 @@ pub fn systemd_unit(exe: &Path, data: &Path, user: Option<String>) -> String {
     )
 }
 
-const SERVICE_USER: &str = "cleis-server";
+const SERVICE_USER: &str = "seamline-server";
 
-/// Creates the `cleis-server` system account if needed and gives it the data folder.
+/// Creates the `seamline-server` system account if needed and gives it the data folder.
 fn service_account(data: &Path) -> Result<String, ServerError> {
     let exists = std::process::Command::new("id")
         .arg(SERVICE_USER)
@@ -439,9 +451,9 @@ pub fn launchd_plist(exe: &Path, data: &Path) -> String {
     )
 }
 
-const LAUNCHD_LABEL: &str = "studio.matv.cleis-server";
-const SYSTEMD_PATH: &str = "/etc/systemd/system/cleis-server.service";
-const LAUNCHD_PATH: &str = "/Library/LaunchDaemons/studio.matv.cleis-server.plist";
+const LAUNCHD_LABEL: &str = "studio.matv.seamline-server";
+const SYSTEMD_PATH: &str = "/etc/systemd/system/seamline-server.service";
+const LAUNCHD_PATH: &str = "/Library/LaunchDaemons/studio.matv.seamline-server.plist";
 
 fn sh(cmd: &str, args: &[&str]) -> Result<(), ServerError> {
     let st = std::process::Command::new(cmd).args(args).status()?;
@@ -457,10 +469,13 @@ fn sh(cmd: &str, args: &[&str]) -> Result<(), ServerError> {
 
 fn install(data: &Path, print: bool) -> Result<(), ServerError> {
     let exe = std::env::current_exe()?;
+    if !print {
+        retire_old_service();
+    }
     let data = data_abs(data)?;
-    if !data.join(cleis_server::DB_FILE).exists() {
+    if !data.join(seamline_server::DB_FILE).exists() {
         return Err(ServerError::Setup(format!(
-            "no Cleis server in {} (run `cleis-server init` first)",
+            "no Seamline server in {} (run `seamline-server init` first)",
             data.display()
         )));
     }
@@ -468,7 +483,7 @@ fn install(data: &Path, print: bool) -> Result<(), ServerError> {
         if print {
             // Audit S-6: from a copy administrators alone can change.
             println!(
-                "mkdir \"%ProgramFiles%\\Cleis Server\"\ncopy \"{}\" \"%ProgramFiles%\\Cleis Server\\cleis-server.exe\"\nsc.exe create CleisServer binPath= \"\\\"%ProgramFiles%\\Cleis Server\\cleis-server.exe\\\" service --data \\\"{}\\\"\" start= auto\nnetsh advfirewall firewall add rule name=\"Cleis server\" dir=in action=allow program=\"%ProgramFiles%\\Cleis Server\\cleis-server.exe\" enable=yes",
+                "mkdir \"%ProgramFiles%\\Seamline Server\"\ncopy \"{}\" \"%ProgramFiles%\\Seamline Server\\seamline-server.exe\"\nsc.exe create SeamlineServer binPath= \"\\\"%ProgramFiles%\\Seamline Server\\seamline-server.exe\\\" service --data \\\"{}\\\"\" start= auto\nnetsh advfirewall firewall add rule name=\"Seamline server\" dir=in action=allow program=\"%ProgramFiles%\\Seamline Server\\seamline-server.exe\" enable=yes",
                 exe.display(),
                 data.display()
             );
@@ -501,10 +516,26 @@ fn install(data: &Path, print: bool) -> Result<(), ServerError> {
         sh("launchctl", &["bootstrap", "system", path])?;
     } else {
         sh("systemctl", &["daemon-reload"])?;
-        sh("systemctl", &["enable", "--now", "cleis-server"])?;
+        sh("systemctl", &["enable", "--now", "seamline-server"])?;
     }
-    println!("Installed: Cleis server starts with the system.");
+    println!("Installed: Seamline server starts with the system.");
     Ok(())
+}
+
+/// S-02: the service the server had when it was part of Cleis (`cleis-server`, `CleisServer`),
+/// stopped and removed before the new one is installed, so the two never hold the same port.
+fn retire_old_service() {
+    if cfg!(windows) {
+        let _ = sh("sc.exe", &["stop", "CleisServer"]);
+        let _ = sh("sc.exe", &["delete", "CleisServer"]);
+    } else if cfg!(target_os = "macos") {
+        let _ = sh("launchctl", &["bootout", "system/studio.matv.cleis-server"]);
+        let _ = std::fs::remove_file("/Library/LaunchDaemons/studio.matv.cleis-server.plist");
+    } else if Path::new("/etc/systemd/system/cleis-server.service").exists() {
+        let _ = sh("systemctl", &["disable", "--now", "cleis-server"]);
+        let _ = std::fs::remove_file("/etc/systemd/system/cleis-server.service");
+        let _ = sh("systemctl", &["daemon-reload"]);
+    }
 }
 
 fn uninstall() -> Result<(), ServerError> {
@@ -518,7 +549,7 @@ fn uninstall() -> Result<(), ServerError> {
         );
         std::fs::remove_file(LAUNCHD_PATH)?;
     } else {
-        let _ = sh("systemctl", &["disable", "--now", "cleis-server"]);
+        let _ = sh("systemctl", &["disable", "--now", "seamline-server"]);
         std::fs::remove_file(SYSTEMD_PATH)?;
         let _ = sh("systemctl", &["daemon-reload"]);
     }
@@ -541,7 +572,7 @@ mod windows {
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
     use windows_service::{define_windows_service, service_dispatcher};
 
-    const NAME: &str = "CleisServer";
+    const NAME: &str = "SeamlineServer";
     static DATA: Mutex<Option<PathBuf>> = Mutex::new(None);
 
     define_windows_service!(ffi_main, service_main);
@@ -604,8 +635,8 @@ mod windows {
         let base = std::env::var_os("ProgramFiles")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files"));
-        let dir = base.join("Cleis Server");
-        let target = dir.join("cleis-server.exe");
+        let dir = base.join("Seamline Server");
+        let target = dir.join("seamline-server.exe");
         if exe != target {
             std::fs::create_dir_all(&dir)?;
             std::fs::copy(exe, &target)?;
@@ -622,7 +653,7 @@ mod windows {
         .map_err(err)?;
         let info = ServiceInfo {
             name: NAME.into(),
-            display_name: "Cleis server".into(),
+            display_name: "Seamline server".into(),
             service_type: ServiceType::OWN_PROCESS,
             start_type: ServiceStartType::AutoStart,
             error_control: ServiceErrorControl::Normal,
@@ -639,8 +670,9 @@ mod windows {
         let service = manager
             .create_service(&info, ServiceAccess::START | ServiceAccess::CHANGE_CONFIG)
             .map_err(err)?;
-        let _ = service
-            .set_description("Cleis organization server (encrypted spaces, members, activity log)");
+        let _ = service.set_description(
+            "Seamline organization server (encrypted spaces, members, activity log)",
+        );
         service.start::<&str>(&[]).map_err(err)?;
         // Windows blocks connections coming in by default: the program is let in (any port it
         // listens on), once.
@@ -651,7 +683,7 @@ mod windows {
                 "firewall",
                 "add",
                 "rule",
-                "name=Cleis server",
+                "name=Seamline server",
                 "dir=in",
             ])
             .args(["action=allow", "enable=yes"])
@@ -659,9 +691,11 @@ mod windows {
             .output()
             .is_ok_and(|o| o.status.success());
         if !added {
-            eprintln!("The Windows firewall rule was not added: let cleis-server.exe in by hand.");
+            eprintln!(
+                "The Windows firewall rule was not added: let seamline-server.exe in by hand."
+            );
         }
-        println!("Installed: Cleis server starts with Windows (service CleisServer).");
+        println!("Installed: Seamline server starts with Windows (service SeamlineServer).");
         Ok(())
     }
 
@@ -673,7 +707,7 @@ mod windows {
                 "firewall",
                 "delete",
                 "rule",
-                "name=Cleis server",
+                "name=Seamline server",
             ])
             .output();
     }
@@ -691,7 +725,7 @@ mod windows {
         service.delete().map_err(err)?;
         remove_firewall_rule();
         if let Some(base) = std::env::var_os("ProgramFiles") {
-            let _ = std::fs::remove_dir_all(std::path::PathBuf::from(base).join("Cleis Server"));
+            let _ = std::fs::remove_dir_all(std::path::PathBuf::from(base).join("Seamline Server"));
         }
         println!("Uninstalled. The data folder is kept.");
         Ok(())
@@ -721,8 +755,8 @@ mod tests {
     #[test]
     fn service_files() {
         let u = systemd_unit(
-            Path::new("/usr/local/bin/cleis-server"),
-            Path::new("/var/lib/cleis-server"),
+            Path::new("/usr/local/bin/seamline-server"),
+            Path::new("/var/lib/seamline-server"),
             None,
         );
         assert!(!u.contains("User="));
@@ -735,14 +769,14 @@ mod tests {
             .contains("User=1000\nExecStart")
         );
         assert!(u.contains(
-            "ExecStart=\"/usr/local/bin/cleis-server\" run --data \"/var/lib/cleis-server\""
+            "ExecStart=\"/usr/local/bin/seamline-server\" run --data \"/var/lib/seamline-server\""
         ));
-        assert!(u.contains("ReadWritePaths=\"/var/lib/cleis-server\""));
+        assert!(u.contains("ReadWritePaths=\"/var/lib/seamline-server\""));
         let p = launchd_plist(
-            Path::new("/usr/local/bin/cleis-server"),
-            Path::new("/Library/Application Support/Cleis Server"),
+            Path::new("/usr/local/bin/seamline-server"),
+            Path::new("/Library/Application Support/Seamline Server"),
         );
         assert!(p.contains("<string>run</string>"));
-        assert!(p.contains("Cleis Server</string>"));
+        assert!(p.contains("Seamline Server</string>"));
     }
 }
