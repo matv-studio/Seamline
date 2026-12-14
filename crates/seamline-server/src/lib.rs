@@ -30,6 +30,10 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 pub const DB_FILE: &str = "server.db";
+/// This server's version: the apps built with it install and offer this one (S-03).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The repository whose releases hold the server archives (`Seamline-Server-<v>-<sha>.zip`).
+pub const RELEASES: &str = "https://github.com/matv-studio/Seamline/releases";
 /// Invitations expire after a week.
 pub const INVITE_DAYS: i64 = 7;
 /// Sessions last a working day.
