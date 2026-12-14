@@ -1,0 +1,160 @@
+name: Build
+
+# A version of Seamline Server, built on a `vX.Y.Z` tag (tag.yml starts it) or by hand: the
+# static Linux servers (x86_64, arm64), the QNAP packages, the Windows and macOS servers, one
+# archive (Seamline-Server-<version>-<sha>.zip, read by the servers' own update and by the apps'
+# builds) and SHA256SUMS, in a DRAFT release a person publishes.
+# S-04: Windows and macOS runners cost minutes on a private repository: those jobs run only when
+# Seamline is public; otherwise tools/local/release.ps1 builds the version on the user's PC and
+# iMac.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Static (musl) server for any Linux: QNAP QTS, Synology DSM and old distributions have older
+  # C libraries than the build machine. ARM built on GitHub's ARM runner.
+  server-linux:
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, qnap: x86_64, runner: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { arch: arm64, qnap: arm_64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release -p seamline-server --locked --target ${{ matrix.target }}
+      - run: |
+          mkdir -p bin
+          cp target/${{ matrix.target }}/release/seamline-server "bin/seamline-server-${{ matrix.qnap }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: server-bin-${{ matrix.qnap }}
+          path: bin/seamline-server-${{ matrix.qnap }}
+          retention-days: 30
+      - if: matrix.arch == 'x64'
+        run: python3 tools/licenses.py -o THIRD_PARTY_LICENSES.txt seamline-server
+      - if: matrix.arch == 'x64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: server-licenses
+          path: THIRD_PARTY_LICENSES.txt
+          retention-days: 30
+
+  # Seamline Server in QNAP's App Center: a QPKG per architecture, built with QNAP's QDK.
+  server-qnap:
+    needs: server-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: server-bin-*
+          path: bin
+          merge-multiple: true
+      - name: QDK (QNAP's package builder)
+        run: |
+          curl -fsSL -o qdk.deb https://github.com/qnap-dev/QDK/releases/download/v2.5.3/qdk_2.5.3_amd64.deb
+          sudo apt-get install -y ./qdk.deb
+      - run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          export PATH="$PATH:/usr/share/QDK/bin"
+          packaging/qnap/build.sh "$ver" x86_64=bin/seamline-server-x86_64 arm_64=bin/seamline-server-arm_64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: server-qnap
+          path: dist/*.qpkg
+          retention-days: 30
+
+  server-windows:
+    if: ${{ !github.event.repository.private }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release -p seamline-server --locked
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: server-windows-x64
+          path: target/release/seamline-server.exe
+          retention-days: 30
+
+  server-macos:
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      matrix:
+        include:
+          - { dir: macos-arm64, runner: macos-latest }
+          - { dir: macos-x64, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release -p seamline-server --locked
+      - run: codesign --force --sign - --timestamp=none target/release/seamline-server
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: server-${{ matrix.dir }}
+          path: target/release/seamline-server
+          retention-days: 30
+
+  archive:
+    needs: [server-linux, server-qnap, server-windows, server-macos]
+    if: ${{ !cancelled() && needs.server-qnap.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: art
+      - name: Server archive
+        run: |
+          sha=$(echo "${{ github.sha }}" | cut -c1-7)
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          name="Seamline-Server-$ver-$sha"
+          d="out/$name"
+          mkdir -p "$d/linux-x64" "$d/linux-arm64" "$d/qnap"
+          install -m 755 art/server-bin-x86_64/seamline-server-x86_64 "$d/linux-x64/seamline-server"
+          install -m 755 art/server-bin-arm_64/seamline-server-arm_64 "$d/linux-arm64/seamline-server"
+          cp art/server-qnap/*.qpkg "$d/qnap/"
+          for m in windows-x64 macos-arm64 macos-x64; do
+            if [ -d "art/server-$m" ]; then
+              mkdir -p "$d/$m"
+              install -m 755 art/server-$m/* "$d/$m/"
+            fi
+          done
+          cp deploy/README.md "$d/README.md"
+          cp -r deploy "$d/deploy"
+          cp THIRD_PARTY.md art/server-licenses/THIRD_PARTY_LICENSES.txt "$d/"
+          mkdir -p dist
+          (cd out && zip -qry "../dist/$name.zip" "$name")
+          (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+      - name: Draft release (published by a person)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="docs/notes/${GITHUB_REF_NAME}.md"
+          [ -f "$notes" ] || { echo "Draft: write the notes in $notes." > /tmp/notes.md; notes=/tmp/notes.md; }
+          gh release create "${GITHUB_REF_NAME}" dist/* --repo "${GITHUB_REPOSITORY}" --draft \
+            --title "Seamline ${GITHUB_REF_NAME}" --notes-file "$notes"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: seamline-server-archive
+          path: dist/
+          retention-days: 30

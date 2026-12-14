@@ -1,0 +1,63 @@
+name: Tag
+
+# A version's tag, made by GitHub Actions: the session that prepares a version cannot push a tag
+# itself. Run by hand (a dispatch, on main) with the version and the commit validated by the
+# user: tags that commit `vX.Y.Z` (author Claude), then starts the Build workflow on it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to tag (vX.Y.Z), as in Cargo.toml at that commit
+        required: true
+      commit:
+        description: Commit of main validated by the user (full or short SHA)
+        required: true
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: tag-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - name: Tag the commit
+        env:
+          TAG: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be vX.Y.Z"
+            exit 1
+          fi
+          sha=$(git rev-parse --verify "$COMMIT^{commit}")
+          if ! git merge-base --is-ancestor "$sha" origin/main; then
+            echo "::error::$COMMIT is not on main"
+            exit 1
+          fi
+          ver=$(git show "$sha:Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
+          if [ "$TAG" != "v$ver" ]; then
+            echo "::error::$TAG does not match the workspace version $ver at $sha"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "::error::$TAG already exists"
+            exit 1
+          fi
+          git -c user.name=Claude -c user.email=noreply@anthropic.com \
+            tag -a "$TAG" "$sha" -m "Seamline $ver"
+          git push origin "refs/tags/$TAG"
+      # A tag pushed with GITHUB_TOKEN starts no workflow; a dispatch does.
+      - name: Build the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.version }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/dispatches" -f ref="$TAG"

@@ -1,0 +1,82 @@
+# Seamline — mémoire du dépôt
+
+Serveur commun des applis internes de MATV Studio (Cleis, Reelin) et formats qu'elles échangent
+avec lui. Rust. Dépôt `matv-studio/Seamline`, sorti de Cleis le 14/12/2026 avec son historique
+(Cleis D-257).
+
+## Reprise
+1. Lire `docs/ETAT.md` puis `docs/DECISIONS.md` (S-01…). Les décisions du temps de Cleis gardent
+   leur numéro de Cleis (`matv-studio/Cleis`, `docs/DECISIONS.md` : D-32, D-59, D-63, D-78,
+   D-185, D-192, D-193, D-200, D-207, D-255…).
+2. Outils : Rust stable (`rust-toolchain.toml`), `cargo test --workspace`,
+   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Exporter
+   `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only
+   CARGO_PROFILE_TEST_DEBUG=line-tables-only` (disque du conteneur).
+3. Serveur : `cargo run -p seamline-server -- init --data DIR --org NOM` puis
+   `run --data DIR --listen 127.0.0.1:8443` ; `install [--print]`, `backup`, `restore`,
+   `invite`, `status` ; guide `deploy/README.md`.
+4. Une appli dépend d'une étiquette : changer le serveur, puis une version de Seamline, puis
+   l'étiquette dans l'appli (S-03). Tout changement de `seamline-proto` est un changement de
+   protocole : ajout seulement (`#[serde(default)]`), jamais de renommage.
+
+## Règles
+- Auteur des commits : `Claude <noreply@anthropic.com>` ; aucun nom ni adresse personnelle dans
+  l'historique. Messages en anglais, à l'impératif, préfixés par la zone (`server: …`,
+  `proto: …`, `crypto: …`, `net: …`, `ci: …`, `docs: …`), terminés par `Co-Authored-By` et
+  `Claude-Session`.
+- Une seule branche : `main`, verte (CI à chaque poussée). Pas de PR.
+- Version : `version` du `Cargo.toml` de l'espace de travail ; notes en anglais dans
+  `docs/notes/vX.Y.Z.md` ; **quand l'utilisateur valide**, `gh api -X POST
+  repos/matv-studio/Seamline/actions/workflows/tag.yml/dispatches -f ref=main -f
+  'inputs[version]=vX.Y.Z' -f 'inputs[commit]=<sha>'` (étiquette, puis Build sur GitHub) ;
+  Windows et macOS : `tools/local/release.ps1 -Version vX.Y.Z` sur le PC (S-04), lancé par la
+  machine virtuelle du PC comme pour Cleis (doc projet `claude/build-ci-versions.md`).
+  L'utilisateur publie.
+- Chiffrement : aucune primitive écrite à la main ; tout passe par `seamline-crypto` (octet de
+  version en tête) ; toute combinaison nouvelle reçoit un essai avec un vecteur officiel.
+- Chaînes de protocole (`cleis/log/v1`, `cleis/sign-in/v1`, `cleis/escrow/`…) : jamais
+  changées (S-02).
+- Données d'essai fictives (`example-*.com`, numéros en `99 00`). Pas de dépense sans accord.
+- Code repris d'un projet tiers : mention dans le fichier et dans `THIRD_PARTY.md`.
+
+## Serveur du NAS : mise à jour à la main
+Paquet copié par l'utilisateur dans `\\192.168.5.38\home\Cleis-BACKUP`
+(= `/share/homes/Montage/Cleis-BACKUP`, NAS QNAP TS-863U-RP x86-64, compte SSH `Montage`,
+`sudo` obligatoire). Commande, en SSH sur le NAS :
+`sudo sh /share/homes/Montage/Cleis-BACKUP/SeamlineServer_X.Y.Z_x86_64.qpkg; sudo /etc/init.d/SeamlineServer.sh start`
+La première fois, le paquet arrête et éteint `CleisServer` et garde son dossier de données
+(`/share/CACHEDEV1_DATA/.cleis-server`) ; `CleisServer` se retire ensuite d'App Center.
+
+## Carte du code
+- `crates/seamline-crypto` — Argon2id, AES-256-GCM, X25519 (enveloppe de clés), Ed25519,
+  empreintes, RS256 (`rs256`, `ring`).
+- `crates/seamline-proto` — `org` (types de l'API, rôles, politique, accès, invitations,
+  adresses, compteurs), `journal` (journal chaîné et signé), `ids`, `totp`, `text::fold`,
+  `RECORD_KINDS` / `is_record_kind` (sortes `r.…` de Reelin).
+- `crates/seamline-net` — client HTTPS des applis (rustls, certificat épinglé, HTTP/1.1).
+- `crates/seamline-server` — `api.rs` (requêtes), `db.rs` (schéma, journal), `tls.rs`,
+  `config.rs` (`seamline-server.toml`), `delivery.rs` (SMS), `oidc.rs`, `addresses.rs`,
+  `selfupdate.rs` (mise à jour par l'archive de la version), `local.rs` (l'API rejouée dans une
+  appli pour un dossier partagé), `main.rs` (ligne de commande, services) ; essais
+  `tests/flow.rs`, `tests/local.rs`.
+- `packaging/qnap` (paquet `SeamlineServer`, QDK hors dépôt), `deploy` (Docker, guide),
+  `tools/local` (version sur le PC et l'iMac), `tools/licenses.py`.
+
+## Pièges
+- Paquet QNAP : `.qpkg` construit avec le QDK (GPL, hors dépôt) ; il termine par le code 10
+  qu'il soit installé ou non : vérifier `/etc/init.d/SeamlineServer.sh`. Serveur Linux
+  statique : `musl-tools` + `--target x86_64-unknown-linux-musl` (arm64 : `cargo zigbuild`).
+- Organisation déplacée (D-185) : l'ancien serveur garde `meta moved_to` et répond `410 moved`
+  à tout sauf `/v1/hello` et `/v1/moved` ; `restore` efface `moved_to`.
+- Mises à jour en direct (D-192) : `App::changes` levé après chaque POST d'écriture ; une route
+  de lecture nouvelle va dans `reads_only`.
+- Autres ordinateurs d'un membre (D-193) : clé de chaque ordinateur dans `member_keys`, copies
+  dans `key_access` / `key_admin` / `key_super` ; toute requête qui donne ou retire une clé
+  pense aux autres ordinateurs.
+- Espaces réservés (D-207) : `owner_of`, `guard_reserved` ; tout chemin qui retire un Super
+  Admin remet `spaces.owner` à NULL.
+- Envoi (D-187) : `App::config()` (copie) et `App::set_sending` (réécrit le fichier) ; jamais
+  `App::settings` en écriture ailleurs.
+- Mise à jour (D-255) : l'archive `Seamline-Server-<version>-<sha>.zip` et `SHA256SUMS` d'une
+  version publiée ; `selfupdate::named_in_zip` donne le paquet du journal.
+- Essai SFTP / réseau : jamais un vrai service depuis un essai.
