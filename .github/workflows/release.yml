@@ -113,7 +113,12 @@ jobs:
 
   archive:
     needs: [server-linux, server-qnap, server-windows, server-macos]
-    if: ${{ !cancelled() && needs.server-qnap.result == 'success' }}
+    # Every server built (Windows and macOS skipped only on a private repository): v0.5.0's
+    # archive went out without the Apple silicon server, whose runner never came.
+    if: >-
+      ${{ !cancelled() && needs.server-qnap.result == 'success'
+      && needs.server-windows.result != 'failure' && needs.server-windows.result != 'cancelled'
+      && needs.server-macos.result != 'failure' && needs.server-macos.result != 'cancelled' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
