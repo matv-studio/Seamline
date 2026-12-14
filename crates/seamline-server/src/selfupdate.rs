@@ -124,6 +124,12 @@ pub fn sum_of(sums: &str, name: &str) -> Option<String> {
 /// The file of the archive that ends as `wanted` says (its first folder is the archive's name;
 /// a QNAP package ends with `_<arch>.qpkg`).
 pub fn find_in_zip(bytes: &[u8], wanted: &str) -> Result<Vec<u8>, String> {
+    named_in_zip(bytes, wanted).map(|(_, b)| b)
+}
+
+/// The same, with the file's place in the archive (`qnap/CleisServer_0.4.6_x86_64.qpkg`): the
+/// log names the file taken out, not the pattern looked for (14/12/2026: `qnap/_x86_64.qpkg`).
+pub fn named_in_zip(bytes: &[u8], wanted: &str) -> Result<(String, Vec<u8>), String> {
     use std::io::Read;
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let (dir, end) = wanted.split_once('/').unwrap_or(("", wanted));
@@ -142,7 +148,7 @@ pub fn find_in_zip(bytes: &[u8], wanted: &str) -> Result<Vec<u8>, String> {
         if ok {
             let mut out = Vec::new();
             f.read_to_end(&mut out).map_err(|e| e.to_string())?;
-            return Ok(out);
+            return Ok((rest.to_owned(), out));
         }
     }
     Err(format!("{wanted} is not in the server archive"))
@@ -260,8 +266,8 @@ pub fn fetch_and_stage(api: &str, version: &str) -> Result<Restart, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let qnap = exe.to_string_lossy().contains("/.qpkg/");
     let entry = entry_for(std::env::consts::OS, std::env::consts::ARCH, qnap)?;
-    let file = find_in_zip(&bytes, &entry)?;
-    note(&format!("{entry} taken out"));
+    let (name, file) = named_in_zip(&bytes, &entry)?;
+    note(&format!("{name} taken out"));
     let r = stage(&exe, &file, qnap)?;
     note(match r {
         Restart::Package(_) => "the QNAP package installs (it stops this server)",
@@ -517,5 +523,9 @@ mod tests {
             b"qpkg-arm"
         );
         assert!(find_in_zip(&bytes, "macos-arm64/cleis-server").is_err());
+        assert_eq!(
+            named_in_zip(&bytes, "qnap/_arm_64.qpkg").unwrap().0,
+            "qnap/CleisServer_0.3.8_arm_64.qpkg"
+        );
     }
 }
