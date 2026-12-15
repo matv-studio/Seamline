@@ -26,3 +26,11 @@ Les décisions du serveur prises quand il faisait partie de Cleis gardent leur n
   si le dépôt est public (minutes gratuites). Version : workflow Build (Linux musl x86_64 et
   arm64, paquets QNAP, archive, brouillon) ; Windows et macOS sur GitHub seulement si public,
   sinon construits sur le PC et l'iMac (comme Cleis, D-188).
+- **S-05 (15/12/2026, demande de 11:40) — Seamline, cœur des applis ; projets communs.**
+  Seamline est présenté comme le cœur de l'environnement d'applis Seamline (Cleis, Reelin, et
+  celles à venir), sans nommer l'organisation GitHub (README, description). À prévoir : le
+  numéro de dossier d'un projet est une clé partagée entre applis. Dans Cleis, les tableaux de
+  projets d'une même organisation qui portent le même numéro forment un seul projet (ses
+  tâches s'ajoutent dans chacun) ; le même numéro relie ce projet au projet de Reelin. Format
+  commun dans `seamline-proto` (ajout seulement : un module `project` avec le numéro normalisé
+  et une fonction de comparaison), décidé quand Reelin s'y branche.

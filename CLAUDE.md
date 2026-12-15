@@ -1,7 +1,8 @@
 # Seamline — mémoire du dépôt
 
-Serveur commun des applis internes de MATV Studio (Cleis, Reelin) et formats qu'elles échangent
-avec lui. Rust. Dépôt `matv-studio/Seamline`, sorti de Cleis le 14/12/2026 avec son historique
+Cœur de l'environnement d'applis Seamline (Cleis, Reelin, et celles à venir) : serveur commun et
+formats qu'elles échangent avec lui et entre elles. Ne pas nommer l'organisation GitHub dans le
+README ni la description (demande du 15/12/2026). Rust. Dépôt `matv-studio/Seamline`, sorti de Cleis le 14/12/2026 avec son historique
 (Cleis D-257).
 
 ## Reprise

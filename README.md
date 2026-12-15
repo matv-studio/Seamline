@@ -1,8 +1,8 @@
 # Seamline
 
-The server of Alunites internal apps (Cleis, Reelin): one binary that keeps an
-organization's members, their access and its encrypted spaces, and the formats those apps
-exchange with it. It never sees a clear record: every record is sealed by the apps with the
+The core of the Seamline apps (Cleis, Reelin, and those to come): one server that keeps an
+organization's members, their access and its encrypted spaces, and the formats the apps
+share with it and with each other. It never sees a clear record: every record is sealed by the apps with the
 space's key.
 
 - `crates/seamline-crypto`: key derivation (Argon2id), AES-256-GCM, X25519 key wrapping,
@@ -17,5 +17,5 @@ space's key.
 Apps depend on it by a tag of this repository:
 
 ```toml
-seamline-proto = { git = "https://github.com/matv-studio/Seamline", tag = "v0.5.0" }
+seamline-proto = { git = "<this repository>", tag = "v0.5.0" }
 ```
