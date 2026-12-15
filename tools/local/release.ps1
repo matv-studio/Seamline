@@ -4,12 +4,12 @@
 #   (WSL), SHA256SUMS and the DRAFT release (gh, published by a person). The tag must exist
 #   already (tag.yml, author Claude).
 # Usage: release.ps1 -Version vX.Y.Z [-NoDraft] [-Mac imac-wifi]
-# Output: C:\MATV_LOCAL\_Interne\_ci\seamline\<version>\dist\
+# Output: C:\MATV_LOCAL\_Interne\Seamline\ci\versions\<version>\dist\ (Cleis tools/local/tidy.ps1)
 param([Parameter(Mandatory)] [string] $Version, [switch] $NoDraft, [string] $Mac = 'imac')
 $ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ci = 'C:\MATV_LOCAL\_Interne\_ci\seamline'
-$out = "$ci\$Version"
+$ci = 'C:\MATV_LOCAL\_Interne\Seamline\ci'
+$out = "$ci\versions\$Version"
 $gh = 'C:\Program Files\GitHub CLI\gh.exe'
 $repo = 'matv-studio/Seamline'
 $imacRepo = 'Documents/MATV_LOCAL/Seamline/seamline'
@@ -37,8 +37,9 @@ function Wait-Wsl {
 }
 function WslPath([string] $p) { '/mnt/' + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace '\\', '/') }
 Wait-Wsl
-Copy-Item "$here\linux-build.sh" "$ci\linux-build.sh" -Force
-wsl.exe -d $wslDistro --cd ~ -u root -- bash -lc "bash '$(WslPath $ci)/linux-build.sh' $sha '$(WslPath $out)'"
+New-Item -ItemType Directory -Force "$ci\scripts" | Out-Null
+Copy-Item "$here\linux-build.sh" "$ci\scripts\linux-build.sh" -Force
+wsl.exe -d $wslDistro --cd ~ -u root -- bash -lc "bash '$(WslPath $ci)/scripts/linux-build.sh' $sha '$(WslPath $out)'"
 Check 'Linux build'
 
 # The macOS servers on the iMac while Windows builds on the PC.
@@ -76,7 +77,7 @@ if ($macDone -notcontains 'MAC-OK') { throw 'failed: macOS servers (see mac.log)
 
 Step 'Server archive (WSL)'
 Wait-Wsl
-wsl.exe -d $wslDistro --cd ~ -u root -- bash -lc "bash '$(WslPath $ci)/linux-build.sh' archive $sha '$(WslPath $out)' '$(WslPath $out)/win-server' '$(WslPath $out)/mac-server'"
+wsl.exe -d $wslDistro --cd ~ -u root -- bash -lc "bash '$(WslPath $ci)/scripts/linux-build.sh' archive $sha '$(WslPath $out)' '$(WslPath $out)/win-server' '$(WslPath $out)/mac-server'"
 Check 'server archive'
 
 Step 'SHA256SUMS'

@@ -32,7 +32,9 @@ README ni la description (demande du 15/12/2026). Rust. Dépôt `matv-studio/Sea
   'inputs[version]=vX.Y.Z' -f 'inputs[commit]=<sha>'` (étiquette, puis Build sur GitHub) ;
   Windows et macOS : `tools/local/release.ps1 -Version vX.Y.Z` sur le PC (S-04), lancé par la
   machine virtuelle du PC comme pour Cleis (doc projet `claude/build-ci-versions.md`).
-  L'utilisateur publie.
+  L'utilisateur publie. Dossiers des builds sur le PC : `C:\MATV_LOCAL\_Interne\Seamline\ci\`
+  (`depot\`, `versions\vX.Y.Z\`, `checks\`, `scripts\`, `_obso\`), rangés par `tools/local/tidy.ps1`
+  de Cleis (`-App Seamline`).
 - Chiffrement : aucune primitive écrite à la main ; tout passe par `seamline-crypto` (octet de
   version en tête) ; toute combinaison nouvelle reçoit un essai avec un vecteur officiel.
 - Chaînes de protocole (`cleis/log/v1`, `cleis/sign-in/v1`, `cleis/escrow/`…) : jamais
