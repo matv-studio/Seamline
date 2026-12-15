@@ -3,7 +3,10 @@
 PKG_PRE_REMOVE="{
     /etc/init.d/SeamlineServer.sh stop
 }"
+# Never an empty body: QDK copies it into .uninstall.sh as a shell function, and an empty
+# function is a syntax error (CleisServer could not be removed from SSH, 15/12/2026).
 PKG_POST_REMOVE="{
+    :
 }"
 pkg_init(){
     :
