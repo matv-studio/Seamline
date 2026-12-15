@@ -1,6 +1,6 @@
 # Seamline
 
-The server of MATV Studio's internal apps (Cleis, Reelin): one binary that keeps an
+The server of Alunites internal apps (Cleis, Reelin): one binary that keeps an
 organization's members, their access and its encrypted spaces, and the formats those apps
 exchange with it. It never sees a clear record: every record is sealed by the apps with the
 space's key.
@@ -19,5 +19,3 @@ Apps depend on it by a tag of this repository:
 ```toml
 seamline-proto = { git = "https://github.com/matv-studio/Seamline", tag = "v0.5.0" }
 ```
-
-Moved out of Cleis on 14/12/2026 with its history (Cleis D-257).
