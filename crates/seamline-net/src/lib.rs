@@ -140,7 +140,9 @@ impl std::fmt::Debug for LocalApi {
     }
 }
 
-/// A server reached at `address` (`host:port`), trusted as `trust`.
+/// A server reached at `address` (`host:port`), trusted as `trust`. S-08: an organization a
+/// server hosts besides its own is reached at `host:port/o/<name>`: the path after the port
+/// goes before every request's.
 #[derive(Clone, Debug)]
 pub struct Client {
     pub address: String,
@@ -173,8 +175,23 @@ impl Client {
         }
     }
 
-    fn host(&self) -> &str {
+    /// `host:port` and the path the organization is served under (S-08), empty for most.
+    pub fn endpoint(&self) -> (&str, &str) {
         let a = self.address.as_str();
+        // An IPv6 address keeps its brackets; the path starts at the first `/` after them.
+        let from = if a.starts_with('[') {
+            a.find(']').unwrap_or(0)
+        } else {
+            0
+        };
+        match a[from..].find('/') {
+            Some(i) => (&a[..from + i], a[from + i..].trim_end_matches('/')),
+            None => (a, ""),
+        }
+    }
+
+    fn host(&self) -> &str {
+        let a = self.endpoint().0;
         if let Some(rest) = a.strip_prefix('[') {
             rest.split(']').next().unwrap_or(rest)
         } else {
@@ -209,8 +226,8 @@ impl Client {
         let conn = ClientConnection::new(Arc::new(config), name)
             .map_err(|e| NetError::Tls(e.to_string()))?;
 
-        let addr = self
-            .address
+        let (hostport, prefix) = self.endpoint();
+        let addr = hostport
             .to_socket_addrs()
             .map_err(|e| NetError::Unreachable(e.to_string()))?
             .next()
@@ -223,8 +240,8 @@ impl Client {
 
         let body = body.unwrap_or_default();
         let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: Seamline/{}\r\nAccept: application/json\r\nContent-Length: {}\r\n",
-            self.address,
+            "{method} {prefix}{path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: Seamline/{}\r\nAccept: application/json\r\nContent-Length: {}\r\n",
+            hostport,
             env!("CARGO_PKG_VERSION"),
             body.len()
         );
@@ -272,8 +289,8 @@ impl Client {
             .map_err(|e| NetError::Unreachable(e.to_string()))?;
         let conn = ClientConnection::new(Arc::new(config), name)
             .map_err(|e| NetError::Tls(e.to_string()))?;
-        let addr = self
-            .address
+        let (hostport, prefix) = self.endpoint();
+        let addr = hostport
             .to_socket_addrs()
             .map_err(|e| NetError::Unreachable(e.to_string()))?
             .next()
@@ -285,8 +302,8 @@ impl Client {
         let mut tls = StreamOwned::new(conn, tcp);
         let body = body.unwrap_or_default();
         let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: Seamline/{}\r\nContent-Length: {}\r\n",
-            self.address,
+            "{method} {prefix}{path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: Seamline/{}\r\nContent-Length: {}\r\n",
+            hostport,
             env!("CARGO_PKG_VERSION"),
             body.len()
         );
@@ -480,6 +497,23 @@ mod tests {
         );
         assert_eq!(c("[fd00::1]:8443"), "fd00::1");
         assert_eq!(c("10.8.0.1:9000"), "10.8.0.1");
+        // S-08: an hosted organization's path is not part of the host.
+        assert_eq!(c("10.8.0.1:9000/o/essai"), "10.8.0.1");
+        assert_eq!(c("[fd00::1]:8443/o/essai"), "fd00::1");
+        let e = |a: &str| {
+            let c = Client::new(a, Trust::Pinned(vec![]));
+            let (h, p) = c.endpoint();
+            (h.to_owned(), p.to_owned())
+        };
+        assert_eq!(e("10.8.0.1:9000"), ("10.8.0.1:9000".into(), "".into()));
+        assert_eq!(
+            e("10.8.0.1:9000/o/essai/"),
+            ("10.8.0.1:9000".into(), "/o/essai".into())
+        );
+        assert_eq!(
+            e("[fd00::1]:8443/o/essai"),
+            ("[fd00::1]:8443".into(), "/o/essai".into())
+        );
     }
 
     #[test]

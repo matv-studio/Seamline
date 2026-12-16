@@ -1492,16 +1492,53 @@ pub struct PublishCalendar {
 
 /// D-251: the next number of a counter kept by the server (an invoice's, a project's), never
 /// given twice; `floor` is the least it may be (a counter carried on from another tool).
+///
+/// S-06: `key`, when given, names what the number is for (an invoice's id): asked again with
+/// the same counter and key, the server gives back the same number instead of the next one,
+/// so an app whose reply was lost asks again without leaving a gap (French invoices: a
+/// continuous series, CGI ann. II art. 242 nonies A).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NextNumber {
     pub name: String,
     #[serde(default)]
     pub floor: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NumberReply {
     pub value: i64,
+    /// S-06: the number was already given for this key (a repeated request).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
+}
+
+/// A counter key (S-06): 1 to 128 printable ASCII characters, no space.
+pub fn counter_key_ok(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 128 && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// S-06: a counter and its last number given (`POST /v1/counters`, a member's read: an app
+/// shows the next number, or exports an organization with its series).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CounterView {
+    pub name: String,
+    pub value: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CountersReply {
+    #[serde(default)]
+    pub counters: Vec<CounterView>,
+}
+
+/// S-07: a reserved space's owner hands it to another Super Admin already in it (D-207 had
+/// no way to do so: the space went to every Super Admin when its owner left it).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetOwner {
+    pub space: SpaceId,
+    pub owner: MemberId,
 }
 
 /// A counter's name: 1 to 64 lower-case letters, digits, `.`, `_` or `-`.

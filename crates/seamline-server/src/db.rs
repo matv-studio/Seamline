@@ -127,7 +127,8 @@ pub fn configure(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS key_admin (public BLOB PRIMARY KEY REFERENCES member_keys(public) ON DELETE CASCADE, wrapped BLOB NOT NULL) STRICT;
          CREATE TABLE IF NOT EXISTS key_super (public BLOB PRIMARY KEY REFERENCES member_keys(public) ON DELETE CASCADE, wrapped BLOB NOT NULL) STRICT;
          CREATE TABLE IF NOT EXISTS join_groups (member TEXT PRIMARY KEY REFERENCES members(id), groups TEXT NOT NULL) STRICT;
-         CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;",
+         CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
+         CREATE TABLE IF NOT EXISTS counter_keys (name TEXT NOT NULL, key TEXT NOT NULL, value INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (name, key)) STRICT;",
     )?;
     Ok(())
 }

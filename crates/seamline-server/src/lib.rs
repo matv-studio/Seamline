@@ -30,6 +30,25 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 pub const DB_FILE: &str = "server.db";
+/// S-08: the organizations a server hosts besides its own, one data folder each under
+/// `<data>/orgs/<name>`, served under `/o/<name>` with the server's certificate.
+pub const ORGS_DIR: &str = "orgs";
+
+/// An hosted organization's name (S-08): 1 to 32 lower-case letters, digits or `-`, not
+/// starting with `-`.
+pub fn org_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The path an hosted organization is served under (S-08).
+pub fn org_prefix(name: &str) -> String {
+    format!("/o/{name}")
+}
 /// This server's version: the apps built with it install and offer this one (S-03).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The repository whose releases hold the server archives (`Seamline-Server-<v>-<sha>.zip`).
@@ -73,6 +92,9 @@ pub struct App {
     /// D-192: raised by every write that went through (`api::changes`); `/v1/wait` answers as
     /// soon as it passes what the app last saw.
     pub changes: tokio::sync::watch::Sender<u64>,
+    /// S-08: the path this organization is served under (`/o/<name>`), empty for the server's
+    /// own; added to the addresses given to the apps.
+    pub prefix: String,
 }
 
 /// Address of the peer, set on each request.
@@ -232,6 +254,61 @@ impl App {
     /// Creates the data folder's database and certificate. Returns the invitation code of the
     /// first administrator.
     pub fn init(dir: &Path, org: &str, names: &[String]) -> Result<String, ServerError> {
+        let id = tls::Identity::generate(names).map_err(ServerError::Setup)?;
+        Self::init_with(dir, org, id)
+    }
+
+    /// S-08: one more organization hosted by the server whose data folder is `main`, under
+    /// `<main>/orgs/<name>`, with the server's certificate (its invitation codes pin it).
+    /// Returns the invitation code of its first administrator.
+    pub fn add_org(main: &Path, name: &str, org: &str) -> Result<String, ServerError> {
+        if !org_name_ok(name) {
+            return Err(ServerError::Setup(
+                "the name: 1 to 32 lower-case letters, digits or -".into(),
+            ));
+        }
+        let host = Self::open(main)?;
+        let id = host.identity()?;
+        let dir = main.join(ORGS_DIR).join(name);
+        let code = Self::init_with(&dir, org, id)?;
+        // Its addresses start as the server's (an admin of the organization changes its own).
+        if let Ok(text) = std::fs::read(config::Config::path(main)) {
+            std::fs::write(config::Config::path(&dir), text)?;
+        }
+        Ok(code)
+    }
+
+    /// S-08: the organizations hosted besides the server's own, by name, each opened with the
+    /// server's current certificate (copied in, so a rotation reaches them).
+    pub fn open_hosted(&self) -> Result<Vec<(String, Arc<App>)>, ServerError> {
+        let root = self.dir.join(ORGS_DIR);
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            return Ok(vec![]);
+        };
+        let id = self.identity()?;
+        let mut out = vec![];
+        let mut names: Vec<String> = entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| org_name_ok(n) && root.join(n).join(DB_FILE).exists())
+            .collect();
+        names.sort();
+        for name in names {
+            let dir = root.join(&name);
+            {
+                let conn = db::open(&dir.join(DB_FILE))?;
+                db::meta_set(&conn, "cert", &id.cert)?;
+                db::meta_set(&conn, "cert_key", &id.key)?;
+                for k in ["next_cert", "next_cert_key", "next_cert_at"] {
+                    db::meta_del(&conn, k)?;
+                }
+            }
+            out.push((name.clone(), Self::open_at(&dir, org_prefix(&name))?));
+        }
+        Ok(out)
+    }
+
+    fn init_with(dir: &Path, org: &str, id: tls::Identity) -> Result<String, ServerError> {
         std::fs::create_dir_all(dir)?;
         let path = dir.join(DB_FILE);
         if path.exists() {
@@ -241,7 +318,6 @@ impl App {
             )));
         }
         let conn = db::open(&path)?;
-        let id = tls::Identity::generate(names).map_err(ServerError::Setup)?;
         db::meta_set(&conn, "cert", &id.cert)?;
         db::meta_set(&conn, "cert_key", &id.key)?;
         db::meta_set(&conn, "org_id", uuid::Uuid::new_v4().as_bytes())?;
@@ -268,6 +344,10 @@ impl App {
     /// Opens an initialized data folder; switches to an announced certificate once its delay has
     /// passed.
     pub fn open(dir: &Path) -> Result<Arc<App>, ServerError> {
+        Self::open_at(dir, String::new())
+    }
+
+    fn open_at(dir: &Path, prefix: String) -> Result<Arc<App>, ServerError> {
         let path = dir.join(DB_FILE);
         if !path.exists() {
             return Err(ServerError::Setup(format!(
@@ -306,6 +386,7 @@ impl App {
             ),
             keys: oidc::KeyCache::default(),
             outbox: Mutex::new(None),
+            prefix,
         }))
     }
 
@@ -434,12 +515,27 @@ pub async fn serve_all(
     listeners: Vec<TcpListener>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), ServerError> {
+    let hosted = app.open_hosted()?;
+    serve_with(app, hosted, listeners, shutdown).await
+}
+
+/// Serves the server's organization and those it hosts (S-08, from `App::open_hosted`).
+pub async fn serve_with(
+    app: Arc<App>,
+    hosted: Vec<(String, Arc<App>)>,
+    listeners: Vec<TcpListener>,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<(), ServerError> {
     let config = app
         .identity()?
         .server_config()
         .map_err(ServerError::Setup)?;
     let acceptor = tokio_rustls::TlsAcceptor::from(config);
-    let router = api::router(app.clone());
+    let mut router = api::router(app.clone());
+    // S-08: the hosted organizations, each its own API under its prefix.
+    for (_, h) in hosted {
+        router = router.nest(&h.prefix.clone(), api::router(h));
+    }
     let tasks: Vec<_> = listeners
         .into_iter()
         .map(|l| tokio::spawn(accept_loop(l, acceptor.clone(), router.clone())))

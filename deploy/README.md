@@ -24,6 +24,20 @@ Microsoft sign-in). Without `--data`: `SEAMLINE_DATA`, else `/var/lib/seamline-s
 (Linux), `/Library/Application Support/Seamline Server` (macOS), `%ProgramData%\Seamline Server`
 (Windows).
 
+### More organizations on the same server
+
+A server can host other organizations besides its own (a test company beside the real one), each
+with its own members, spaces, counters and backups:
+
+```
+seamline-server org-add --data DATA --id essai --org "Example Test Company"
+```
+
+It prints the first administrator's invitation code. Restart the server; apps built on Seamline
+0.6.0 or later join it at `<server address>/o/essai`. Its other commands (`invite`, `backup`,
+`restore`, `status`) take `--data DATA/orgs/essai`. Automatic backups go to
+`<backups>/orgs/essai`.
+
 ## 2. Start it with the system
 
 | System | Command (as administrator) |

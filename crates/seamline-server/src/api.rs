@@ -49,6 +49,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/super-keys", post(super_keys))
         .route("/v1/spaces/reserve", post(reserve))
         .route("/v1/spaces/escrow", post(escrow))
+        .route("/v1/spaces/owner", post(set_owner))
         .route("/v1/members", post(update_member))
         .route("/v1/members/revoke", post(revoke))
         .route("/v1/members/transfer", post(transfer))
@@ -67,6 +68,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/me/devices/sign-out", post(sign_out))
         .route("/v1/me/calendar", post(publish_calendar))
         .route("/v1/counter", post(next_number))
+        .route("/v1/counters", post(counters))
         .route("/cal/{file}", get(published_calendar))
         .route("/v1/spaces/update", post(update_space))
         .route("/v1/spaces/delete", post(delete_space))
@@ -118,6 +120,7 @@ fn reads_only(path: &str) -> bool {
             | "/v1/versions"
             | "/v1/backup"
             | "/v1/sending/test"
+            | "/v1/counters"
     ) || path.starts_with("/cal/")
 }
 
@@ -772,7 +775,10 @@ async fn hello(State(app): State<Arc<App>>, headers: axum::http::HeaderMap) -> J
                 .collect()
         },
         providers: providers(&app),
-        addresses: crate::addresses::given(&app.config(), port),
+        addresses: crate::addresses::given(&app.config(), port)
+            .into_iter()
+            .map(|a| format!("{a}{}", app.prefix))
+            .collect(),
     })
 }
 
@@ -3760,6 +3766,7 @@ async fn restore(
 /// anyone holding the link), found again by the hash of its secret token.
 /// D-251: the next number of a counter (Reelin's invoices and projects), given once: the
 /// counter goes up in one statement, at least to `floor`. A member who may add items asks it.
+/// S-06: with a `key`, the number given for it is kept, and asking again gives it back.
 async fn next_number(
     State(app): State<Arc<App>>,
     caller: Caller,
@@ -3772,15 +3779,68 @@ async fn next_number(
     if !seamline_proto::org::counter_name_ok(&req.name) {
         return Err(ApiErr::bad("Bad counter name."));
     }
-    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
-    let value: i64 = conn.query_row(
+    if req
+        .key
+        .as_deref()
+        .is_some_and(|k| !seamline_proto::org::counter_key_ok(k))
+    {
+        return Err(ApiErr::bad("Bad counter key."));
+    }
+    let mut conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    let tx = conn.transaction()?;
+    if let Some(key) = &req.key {
+        let given: Option<i64> = tx
+            .query_row(
+                "SELECT value FROM counter_keys WHERE name = ?1 AND key = ?2",
+                params![req.name, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(value) = given {
+            return Ok(Json(seamline_proto::org::NumberReply {
+                value,
+                again: true,
+            }));
+        }
+    }
+    let value: i64 = tx.query_row(
         "INSERT INTO counters (name, value) VALUES (?1, max(?2, 1))
          ON CONFLICT(name) DO UPDATE SET value = max(value + 1, ?2)
          RETURNING value",
-        rusqlite::params![req.name, req.floor],
+        params![req.name, req.floor],
         |r| r.get(0),
     )?;
-    Ok(Json(seamline_proto::org::NumberReply { value }))
+    if let Some(key) = &req.key {
+        tx.execute(
+            "INSERT INTO counter_keys (name, key, value, at) VALUES (?1, ?2, ?3, ?4)",
+            params![req.name, key, value, now()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(Json(seamline_proto::org::NumberReply {
+        value,
+        again: false,
+    }))
+}
+
+/// S-06: the counters and their last number, for any member (no record in them, only how far
+/// each series went).
+async fn counters(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+) -> Res<seamline_proto::org::CountersReply> {
+    caller.full()?;
+    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = conn.prepare("SELECT name, value FROM counters ORDER BY name")?;
+    let counters = st
+        .query_map([], |r| {
+            Ok(seamline_proto::org::CounterView {
+                name: r.get(0)?,
+                value: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Json(seamline_proto::org::CountersReply { counters }))
 }
 
 async fn publish_calendar(
@@ -4062,6 +4122,42 @@ async fn reserve(
         "Not reserved"
     }
     .into();
+    app.record(&conn, e)?;
+    Ok(Json(PushReply {
+        seq: db::seq(&conn)?,
+        refused: vec![],
+    }))
+}
+
+/// S-07: the owner of a reserved space (or any Super Admin once it has none) hands it to
+/// another Super Admin who is already in it; keys do not change (the new owner holds one, the
+/// copy for the Super Admin key stays valid).
+async fn set_owner(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<seamline_proto::org::SetOwner>,
+) -> Res<PushReply> {
+    caller.full()?;
+    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_reserved(&conn, req.space)? {
+        return Err(ApiErr::bad("Only a reserved space has an owner."));
+    }
+    guard_reserved(&conn, &caller, req.space)?;
+    let to = member(&conn, req.owner)?;
+    if !to.is_some_and(|m| m.revoked.is_none() && m.role == SUPER_ADMIN) {
+        return Err(ApiErr::bad("The new owner must be a Super Admin."));
+    }
+    if !in_space(&conn, req.space, req.owner)? {
+        return Err(ApiErr::bad("The new owner must be a member of the space."));
+    }
+    conn.execute(
+        "UPDATE spaces SET owner = ?2 WHERE id = ?1",
+        params![req.space.to_string(), req.owner.to_string()],
+    )?;
+    let mut e = caller.event(Action::SpaceReserved);
+    e.space = Some(req.space);
+    e.item = Some(format!("member/{}", req.owner));
+    e.note = "Owner changed".into();
     app.record(&conn, e)?;
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,

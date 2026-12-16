@@ -7,6 +7,7 @@
 pub mod ids;
 pub mod journal;
 pub mod org;
+pub mod project;
 pub mod text;
 pub mod totp;
 

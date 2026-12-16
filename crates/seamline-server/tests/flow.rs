@@ -2203,6 +2203,30 @@ fn reserved_space_owner() {
     assert!(view(&noa).members.contains(&noa.member));
     spaces(&lea, noa.member, vec![]).unwrap();
     assert!(!view(&noa).members.contains(&noa.member));
+    // S-07: Lea hands it to another Super Admin already in it; not to an Admin, not by another.
+    let owner = |p: &Person, to: MemberId| {
+        p.client.call::<_, PushReply>(
+            "/v1/spaces/owner",
+            &seamline_proto::org::SetOwner {
+                space: acc,
+                owner: to,
+            },
+        )
+    };
+    let e = owner(&lea, noa.member).unwrap_err();
+    assert_eq!(e.code(), Some("bad_request"), "Noa not in it yet");
+    spaces(&lea, noa.member, vec![acc]).unwrap();
+    let e = owner(&noa, noa.member).unwrap_err();
+    assert_eq!(e.code(), Some("forbidden"), "only its owner hands it");
+    let e = owner(&lea, tom.member).unwrap_err();
+    assert_eq!(e.code(), Some("bad_request"), "an Admin cannot own it");
+    owner(&lea, noa.member).unwrap();
+    assert_eq!(view(&lea).owner, Some(noa.member));
+    let e = spaces(&lea, tom.member, vec![acc]).unwrap_err();
+    assert_eq!(e.code(), Some("forbidden"), "Noa's to decide now");
+    owner(&noa, lea.member).unwrap();
+    assert_eq!(view(&noa).owner, Some(lea.member));
+    spaces(&lea, noa.member, vec![]).unwrap();
 
     // An Admin does not change a Super Admin's spaces.
     let general = SpaceId::new();
@@ -2337,6 +2361,7 @@ fn counters_never_repeat() {
                 &NextNumber {
                     name: name.into(),
                     floor,
+                    key: None,
                 },
             )
             .map(|r| r.value)
@@ -2354,5 +2379,122 @@ fn counters_never_repeat() {
     );
     let bad = next(&lea, "Bad Name", 0);
     assert_eq!(bad.unwrap_err().code(), Some("bad_request"));
+    // S-06: a key gives back the number given for it (a lost reply asked again), without
+    // moving the counter; another key takes the next one.
+    let keyed = |key: &str| -> Result<NumberReply, NetError> {
+        lea.client.call(
+            "/v1/counter",
+            &NextNumber {
+                name: "r.invoice-2027".into(),
+                floor: 0,
+                key: Some(key.into()),
+            },
+        )
+    };
+    let a = keyed("invoice/0193a").unwrap();
+    assert_eq!((a.value, a.again), (1, false));
+    let again = keyed("invoice/0193a").unwrap();
+    assert_eq!((again.value, again.again), (1, true));
+    assert_eq!(keyed("invoice/0193b").unwrap().value, 2);
+    assert_eq!(keyed("invoice/0193a").unwrap().value, 1);
+    assert_eq!(
+        next(&lea, "r.invoice-2027", 0).unwrap(),
+        3,
+        "no key: the next one"
+    );
+    for bad in ["", "with space", &"x".repeat(129)] {
+        let e = keyed(bad).unwrap_err();
+        assert_eq!(e.code(), Some("bad_request"), "{bad:?}");
+    }
+    // Asked again with a key the counter does not know under that name: a number of its own.
+    let other: NumberReply = lea
+        .client
+        .call(
+            "/v1/counter",
+            &NextNumber {
+                name: "r.quote-2026".into(),
+                floor: 0,
+                key: Some("invoice/0193a".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(other.value, 4);
+    // S-06: every member reads how far each series went.
+    let list: seamline_proto::org::CountersReply = lea
+        .client
+        .call("/v1/counters", &serde_json::json!({}))
+        .unwrap();
+    let got: Vec<(String, i64)> = list
+        .counters
+        .into_iter()
+        .map(|c| (c.name, c.value))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("r.invoice-2027".into(), 3),
+            ("r.project".into(), 5755),
+            ("r.quote-2026".into(), 4),
+        ]
+    );
+    srv.stop();
+}
+
+/// S-08: a server hosts a second organization under `/o/<name>`, with its own certificate
+/// shared: members, invitations, counters and names stay apart; its addresses carry the path.
+#[test]
+fn hosted_organizations() {
+    let dir = tempdir().join("data");
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let essai = App::add_org(&dir, "essai", "Bac à sable").unwrap();
+    assert!(App::add_org(&dir, "essai", "Again").is_err(), "taken");
+    assert!(App::add_org(&dir, "Bad Name", "Bad").is_err(), "bad name");
+    let srv = Server::start(dir.clone());
+    let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let hosted = format!("{}/o/essai", srv.addr);
+    let mut sam = join(&hosted, &essai, "Sam", "sam@example-studio.com").unwrap();
+    sam.sign_in(None).unwrap();
+    let hello = |c: &Client| -> Hello { c.get("/v1/hello").unwrap() };
+    assert_eq!(hello(&lea.client).name, "Example Studio");
+    assert_eq!(hello(&sam.client).name, "Bac à sable");
+    assert!(
+        hello(&sam.client)
+            .addresses
+            .iter()
+            .all(|a| a.ends_with("/o/essai"))
+    );
+    // Each its own members.
+    let names =
+        |p: &Person| -> Vec<String> { p.state().members.into_iter().map(|m| m.name).collect() };
+    assert_eq!(names(&lea), vec!["Lea".to_owned()]);
+    assert_eq!(names(&sam), vec!["Sam".to_owned()]);
+    // An invitation of one is unknown to the other.
+    let app = App::open(&dir.join(seamline_server::ORGS_DIR).join("essai")).unwrap();
+    let other = app.invite("Tom", "tom@example-studio.com", ADMIN).unwrap();
+    drop(app);
+    assert!(join(&srv.addr, &other, "Tom", "tom@example-studio.com").is_err());
+    // Counters apart.
+    let next = |p: &Person| -> i64 {
+        p.client
+            .call::<_, NumberReply>(
+                "/v1/counter",
+                &NextNumber {
+                    name: "dossier".into(),
+                    floor: 6000,
+                    key: None,
+                },
+            )
+            .unwrap()
+            .value
+    };
+    assert_eq!((next(&lea), next(&lea), next(&sam)), (6000, 6001, 6000));
+    // A session of one opens nothing in the other.
+    let mut stray = Client::new(&srv.addr, sam.client.trust.clone());
+    stray.token = sam.client.token.clone();
+    assert!(stray.get::<State>("/v1/state").is_err());
+    // An organization not hosted: nothing answers.
+    let none = Client::new(&format!("{}/o/none", srv.addr), sam.client.trust.clone());
+    assert!(none.get::<Hello>("/v1/hello").is_err());
     srv.stop();
 }

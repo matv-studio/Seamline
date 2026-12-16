@@ -6,7 +6,8 @@ README ni la description (demande du 15/12/2026). Rust. Dépôt `matv-studio/Sea
 (Cleis D-257).
 
 ## Reprise
-1. Lire `docs/ETAT.md` puis `docs/DECISIONS.md` (S-01…). Les décisions du temps de Cleis gardent
+1. Lire `docs/ETAT.md` puis `docs/DECISIONS.md` (S-01…) ; `docs/API.md` dit aux applis ce que
+   chaque version change pour elles (à tenir à jour à chaque ajout de route ou de champ). Les décisions du temps de Cleis gardent
    leur numéro de Cleis (`matv-studio/Cleis`, `docs/DECISIONS.md` : D-32, D-59, D-63, D-78,
    D-185, D-192, D-193, D-200, D-207, D-255…).
 2. Outils : Rust stable (`rust-toolchain.toml`), `cargo test --workspace`,
@@ -55,8 +56,10 @@ La première fois, le paquet arrête et éteint `CleisServer` et garde son dossi
   empreintes, RS256 (`rs256`, `ring`).
 - `crates/seamline-proto` — `org` (types de l'API, rôles, politique, accès, invitations,
   adresses, compteurs), `journal` (journal chaîné et signé), `ids`, `totp`, `text::fold`,
-  `RECORD_KINDS` / `is_record_kind` (sortes `r.…` de Reelin).
-- `crates/seamline-net` — client HTTPS des applis (rustls, certificat épinglé, HTTP/1.1).
+  `RECORD_KINDS` / `is_record_kind` (sortes `r.…` de Reelin), `project` (numéro de projet
+  commun, S-05).
+- `crates/seamline-net` — client HTTPS des applis (rustls, certificat épinglé, HTTP/1.1) ;
+  `Client::endpoint` sépare `hôte:port` du chemin d'une organisation hébergée (S-08).
 - `crates/seamline-server` — `api.rs` (requêtes), `db.rs` (schéma, journal), `tls.rs`,
   `config.rs` (`seamline-server.toml`), `delivery.rs` (SMS), `oidc.rs`, `addresses.rs`,
   `selfupdate.rs` (mise à jour par l'archive de la version), `local.rs` (l'API rejouée dans une
@@ -66,6 +69,10 @@ La première fois, le paquet arrête et éteint `CleisServer` et garde son dossi
   `tools/local` (version sur le PC et l'iMac), `tools/licenses.py`.
 
 ## Pièges
+- Organisations hébergées (S-08) : `<data>/orgs/<nom>`, servies sous `/o/<nom>` par
+  `serve_with` ; leur certificat est recopié de celui du serveur à chaque `open_hosted`. Toute
+  nouvelle route vaut pour toutes ; un chemin écrit en dur côté serveur (adresses données aux
+  applis) ajoute `App::prefix`.
 - Paquet QNAP : `.qpkg` construit avec le QDK (GPL, hors dépôt) ; il termine par le code 10
   qu'il soit installé ou non : vérifier `/etc/init.d/SeamlineServer.sh`. Serveur Linux
   statique : `musl-tools` + `--target x86_64-unknown-linux-musl` (arm64 : `cargo zigbuild`).

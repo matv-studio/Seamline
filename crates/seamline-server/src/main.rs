@@ -5,6 +5,7 @@
 //! ```text
 //! seamline-server init      --data DIR --org NAME [--listen ADDR:PORT]... [--host NAME]...
 //! seamline-server run       --data DIR [--listen ADDR:PORT]...       serve (addresses from seamline-server.toml)
+//! seamline-server org-add   --data DIR --id NAME --org TITLE           host one more organization (S-08)
 //! seamline-server install   --data DIR [--print]                       run at start-up as a system service
 //! seamline-server uninstall
 //! seamline-server invite    --data DIR --email E [--name N] [--role ROLE]
@@ -31,6 +32,7 @@ struct Args {
     file: Option<PathBuf>,
     finish: bool,
     print: bool,
+    id: String,
 }
 
 fn default_data() -> PathBuf {
@@ -76,12 +78,14 @@ fn parse() -> Result<Args, String> {
         file: None,
         finish: false,
         print: false,
+        id: String::new(),
     };
     while let Some(k) = it.next() {
         let mut val = || it.next().ok_or_else(|| format!("{k} needs a value"));
         match k.as_str() {
             "--data" => a.data = PathBuf::from(val()?),
             "--org" => a.org = val()?,
+            "--id" => a.id = val()?,
             "--host" => a.hosts.push(val()?),
             "--listen" => a.listen.push(val()?),
             "--email" => a.email = val()?,
@@ -108,6 +112,9 @@ const HELP: &str = "Seamline server
 
   seamline-server init --data DIR --org NAME [--listen ADDR:PORT]... [--host NAME]...
   seamline-server run --data DIR [--listen ADDR:PORT]...
+  seamline-server org-add --data DIR --id NAME --org TITLE
+                   one more organization on this server, reached at <address>/o/NAME;
+                   its own commands take --data DIR/orgs/NAME
   seamline-server install --data DIR [--print]     start with the system (systemd, launchd, Windows service)
   seamline-server uninstall
   seamline-server invite --data DIR --email EMAIL [--name NAME] [--role ROLE]
@@ -158,6 +165,24 @@ fn run(a: Args) -> Result<(), ServerError> {
             Ok(())
         }
         "run" => serve_blocking(&a.data, &a.listen, None),
+        // S-08: one more organization on this server (a test company beside the real one).
+        "org-add" => {
+            if a.org.trim().is_empty() || a.id.is_empty() {
+                return Err(ServerError::Setup(
+                    "seamline-server org-add --data DIR --id NAME --org TITLE".into(),
+                ));
+            }
+            let code = App::add_org(&a.data, &a.id, a.org.trim())?;
+            println!(
+                "{} hosted in {}; apps reach it at <server address>{}",
+                a.org.trim(),
+                a.data.join(seamline_server::ORGS_DIR).join(&a.id).display(),
+                seamline_server::org_prefix(&a.id)
+            );
+            println!("Restart the server to serve it.");
+            println!("First administrator's invitation code (valid 7 days):\n\n    {code}\n");
+            Ok(())
+        }
         "service" => windows::run_service(&a.data),
         "install" => install(&a.data, a.print),
         "uninstall" => uninstall(),
@@ -293,15 +318,28 @@ fn serve_blocking(
             bound.join(", "),
             seamline_crypto::fingerprint_of_hash(&app.cert)
         );
+        let hosted = app.open_hosted()?;
         if let Some(dir) = cfg.backups_dir(data) {
             tokio::spawn(seamline_server::backup_loop(
                 app.clone(),
-                dir,
+                dir.clone(),
                 cfg.backups.every_hours,
                 cfg.backups.keep,
             ));
+            // S-08: each hosted organization in a folder of its own beside the server's.
+            for (name, h) in &hosted {
+                tokio::spawn(seamline_server::backup_loop(
+                    h.clone(),
+                    dir.join(seamline_server::ORGS_DIR).join(name),
+                    cfg.backups.every_hours,
+                    cfg.backups.keep,
+                ));
+            }
         }
-        seamline_server::serve_all(app, listeners, async move {
+        for (name, _) in &hosted {
+            println!("Hosts {name} at {}", seamline_server::org_prefix(name));
+        }
+        seamline_server::serve_with(app, hosted, listeners, async move {
             match stop {
                 Some(rx) => {
                     let _ = rx.await;

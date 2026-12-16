@@ -34,3 +34,42 @@ Les décisions du serveur prises quand il faisait partie de Cleis gardent leur n
   tâches s'ajoutent dans chacun) ; le même numéro relie ce projet au projet de Reelin. Format
   commun dans `seamline-proto` (ajout seulement : un module `project` avec le numéro normalisé
   et une fonction de comparaison), décidé quand Reelin s'y branche.
+  - Fait en 0.6.0 (16/12/2026) : `seamline_proto::project` : `COUNTER` (« dossier », le compteur
+    commun des numéros de projet), `normalize` (espaces retirés, capitales, zéros de tête retirés
+    d'un numéro tout en chiffres), `same`, `value`.
+- **S-06 (16/12/2026, besoin de Reelin) — Compteur : clé de reprise, lecture.** La loi demande
+  aux factures une suite chronologique et continue, sans trou (CGI, ann. II, art. 242 nonies A).
+  `POST /v1/counter` avançait d'un pas à chaque appel : une réponse perdue, redemandée, laissait un
+  trou. `NextNumber.key` (facultative, 1 à 128 caractères ASCII visibles) nomme ce que le numéro
+  numérote (l'identifiant d'une facture) ; redemandé avec le même compteur et la même clé, le
+  serveur redonne le même numéro (`NumberReply.again`), sans avancer. Table `counter_keys`
+  (compteur, clé, numéro, date). `POST /v1/counters` (lecture, tout membre) : chaque compteur et
+  son dernier numéro, pour montrer le prochain numéro ou exporter une organisation avec ses
+  séries. Ajout seulement : un client sans clé garde l'ancien comportement.
+- **S-07 (16/12/2026, besoin de Reelin, D-29 de Reelin) — Transfert de propriété d'un espace
+  réservé.** D-207 de Cleis ne permettait pas de passer un espace réservé d'un Super Admin à un
+  autre : quand le propriétaire en sortait, il revenait à tous les Super Admins. `POST
+  /v1/spaces/owner` `{space, owner}` : par le propriétaire (ou tout Super Admin quand l'espace
+  n'en a plus), vers un Super Admin déjà membre de l'espace. Les clés ne changent pas ; la copie
+  pour la clé des Super Admins reste valable. Noté au journal (« Owner changed »).
+- **S-08 (16/12/2026, besoin de Reelin, D-46 et D-55 de Reelin) — Plusieurs organisations sur
+  un serveur.** Une entreprise d'essai doit tourner sur le serveur du bureau à côté de la vraie,
+  sans rien partager avec elle. Un serveur garde son organisation et peut en héberger d'autres,
+  chacune dans son dossier de données `<data>/orgs/<nom>` (même schéma, même code : une base
+  par organisation, donc aucun mélange possible), servie sous `/o/<nom>` avec le certificat du
+  serveur (copié à chaque démarrage : une rotation les suit). `seamline-server org-add --data
+  DIR --id NOM --org TITRE` la crée et donne le code d'invitation de son premier administrateur ;
+  ses autres commandes prennent `--data DIR/orgs/NOM`. Sauvegardes automatiques dans
+  `<sauvegardes>/orgs/<nom>`. Les applis l'atteignent à `hôte:port/o/<nom>` : `seamline-net`
+  place ce chemin devant chaque requête (`Client::endpoint`) ; `/v1/hello` donne ses adresses
+  avec ce chemin. L'organisation du serveur ne change pas : un serveur sans `orgs/` se comporte
+  comme avant, et une appli construite sur 0.5.0 continue de l'atteindre ; seule une appli
+  construite sur 0.6.0 peut rejoindre une organisation hébergée.
+  - Écarté : une base commune avec une colonne d'organisation dans chaque table (toutes les
+    requêtes à revoir, risque de fuite entre organisations).
+  - En suspens : créer une organisation depuis une appli (aujourd'hui en ligne de commande, sur
+    la machine du serveur) ; la retirer.
+- **Prévu, non fait (16/12/2026, besoins futurs de Reelin)** : règles d'écriture par sorte
+  `r.…` réglables par les administrateurs d'une appli et vérifiées par le serveur (D-28 de
+  Reelin, une fois ses rôles définis) ; filtrage des lectures par sorte ; un compte « robot »
+  sans fenêtre (aujourd'hui un membre ordinaire suffit).
