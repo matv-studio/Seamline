@@ -61,8 +61,8 @@ Les décisions du serveur prises quand il faisait partie de Cleis gardent leur n
   DIR --id NOM --org TITRE` la crée et donne le code d'invitation de son premier administrateur ;
   ses autres commandes prennent `--data DIR/orgs/NOM`. Sauvegardes automatiques dans
   `<sauvegardes>/orgs/<nom>`. Les applis l'atteignent à `hôte:port/o/<nom>` : `seamline-net`
-  place ce chemin devant chaque requête (`Client::endpoint`) ; `/v1/hello` donne ses adresses
-  avec ce chemin. L'organisation du serveur ne change pas : un serveur sans `orgs/` se comporte
+  place ce chemin devant chaque requête (`Client::endpoint`) ; `org::server_address` le garde dans
+  l'adresse saisie ; `/v1/hello` donne ses adresses avec ce chemin. L'organisation du serveur ne change pas : un serveur sans `orgs/` se comporte
   comme avant, et une appli construite sur 0.5.0 continue de l'atteindre ; seule une appli
   construite sur 0.6.0 peut rejoindre une organisation hébergée.
   - Écarté : une base commune avec une colonne d'organisation dans chaque table (toutes les

@@ -34,15 +34,9 @@ pub const DB_FILE: &str = "server.db";
 /// `<data>/orgs/<name>`, served under `/o/<name>` with the server's certificate.
 pub const ORGS_DIR: &str = "orgs";
 
-/// An hosted organization's name (S-08): 1 to 32 lower-case letters, digits or `-`, not
-/// starting with `-`.
+/// An hosted organization's name (S-08), as `seamline_proto::org::hosted_name_ok` says.
 pub fn org_name_ok(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 32
-        && !name.starts_with('-')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    seamline_proto::org::hosted_name_ok(name)
 }
 
 /// The path an hosted organization is served under (S-08).

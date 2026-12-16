@@ -738,12 +738,36 @@ impl Invitation {
     }
 }
 
+/// An organization hosted by a server besides its own (S-08): its name, 1 to 32 lower-case
+/// letters, digits or `-`, not starting with `-`; reached at `host:port/o/<name>`.
+pub fn hosted_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// `host:port` from what the person typed (`https://vault.example-studio.lan`,
-/// `vault.example-studio.lan:8443`, `10.8.0.1`). Default port 8443.
+/// `vault.example-studio.lan:8443`, `10.8.0.1`). Default port 8443. S-08: an hosted
+/// organization's path is kept (`10.8.0.1:8443/o/essai`); any other path is dropped.
 pub fn server_address(input: &str) -> Option<String> {
     let s = input.trim();
     let s = s.strip_prefix("https://").unwrap_or(s);
-    let s = s.split('/').next()?.trim();
+    let (s, path) = s.split_once('/').unwrap_or((s, ""));
+    let s = s.trim();
+    let hosted = path
+        .trim_end_matches('/')
+        .strip_prefix("o/")
+        .filter(|n| hosted_name_ok(n))
+        .map(|n| format!("/o/{n}"))
+        .unwrap_or_default();
+    let host = server_host(s)?;
+    Some(format!("{host}{hosted}"))
+}
+
+fn server_host(s: &str) -> Option<String> {
     if s.is_empty() || s.contains(char::is_whitespace) || s.starts_with('\\') {
         return None;
     }
@@ -1720,6 +1744,27 @@ mod tests {
         assert_eq!(
             server_address("[fd00::1]:9000").as_deref(),
             Some("[fd00::1]:9000")
+        );
+        // S-08: an hosted organization's path is kept, any other dropped.
+        assert_eq!(
+            server_address("10.8.0.1/o/essai/").as_deref(),
+            Some("10.8.0.1:8443/o/essai")
+        );
+        assert_eq!(
+            server_address("https://vault.example-studio.lan:9443/o/essai").as_deref(),
+            Some("vault.example-studio.lan:9443/o/essai")
+        );
+        assert_eq!(
+            server_address("[fd00::1]:9000/o/essai").as_deref(),
+            Some("[fd00::1]:9000/o/essai")
+        );
+        assert_eq!(
+            server_address("10.8.0.1/o/Bad Name").as_deref(),
+            Some("10.8.0.1:8443")
+        );
+        assert_eq!(
+            server_address("10.8.0.1/other").as_deref(),
+            Some("10.8.0.1:8443")
         );
         assert_eq!(server_address(""), None);
         assert_eq!(
