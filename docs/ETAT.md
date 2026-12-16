@@ -6,6 +6,14 @@ espace réservé), S-08 (organisations hébergées sous `/o/<nom>`, `org-add`, c
 `project` (S-05). Changements visibles par les applis : `docs/API.md`. Cleis n'a rien à changer
 pour suivre : tout est ajouté, rien n'est renommé ; il en profite en passant à l'étiquette
 `v0.5.1` (seul `NextNumber` reçoit un champ `key`, à mettre à `None` s'il le construit).
+- Version : étiquette `v0.5.1` sur `b3fdfce` (Tag), Build sur GitHub. Premier passage : le Mac
+  Apple silicon de GitHub n'est pas venu (job annulé) et l'archive est partie sans lui ; relance
+  des jobs échoués : complète, mais dans un **second brouillon**. À faire par l'utilisateur :
+  supprimer le premier brouillon (incomplet, sans `macos-arm64`), publier le second
+  (`SHA256SUMS` vérifié), retirer l'étiquette `v0.6.0` posée par erreur (S-09). Serveur
+  Apple silicon aussi construit sur l'iMac en secours (même commit), non utilisé.
+- Sur le NAS : installer `SeamlineServer_0.5.1_x86_64.qpkg` à la main (CLAUDE.md) ; l'entreprise
+  d'essai de Reelin se crée ensuite par `org-add` (S-08).
 
 ## 14/12/2026 — création (0.5.0 en cours)
 Dépôt créé par l'utilisateur ; le serveur, le chiffrement, le client réseau et les formats

@@ -88,6 +88,9 @@ La première fois, le paquet arrête et éteint `CleisServer` et garde son dossi
   Admin remet `spaces.owner` à NULL.
 - Envoi (D-187) : `App::config()` (copie) et `App::set_sending` (réécrit le fichier) ; jamais
   `App::settings` en écriture ailleurs.
+- Build sur GitHub : relancer les jobs échoués (`gh run rerun --failed`) crée un second brouillon
+  au lieu de compléter le premier ; la session ne peut ni supprimer un brouillon ni une étiquette
+  (l'utilisateur le fait).
 - Mise à jour (D-255) : l'archive `Seamline-Server-<version>-<sha>.zip` et `SHA256SUMS` d'une
   version publiée ; `selfupdate::named_in_zip` donne le paquet du journal.
 - Essai SFTP / réseau : jamais un vrai service depuis un essai.
