@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 # S-01: Seamline goes on from the server's last version inside Cleis (0.4.6), so that no
 # version comparison sees it as older.
-version = "0.6.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.95"
 license = "LicenseRef-Proprietary"

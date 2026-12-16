@@ -1231,7 +1231,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "seamline-crypto"
-version = "0.6.0"
+version = "0.5.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1253,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "seamline-net"
-version = "0.6.0"
+version = "0.5.1"
 dependencies = [
  "rustls",
  "seamline-crypto",
@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "seamline-proto"
-version = "0.6.0"
+version = "0.5.1"
 dependencies = [
  "data-encoding",
  "hmac",
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "seamline-server"
-version = "0.6.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "data-encoding",

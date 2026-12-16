@@ -1,11 +1,11 @@
 # Seamline — état
 
-## 16/12/2026 — 0.6.0 (besoins de Reelin)
+## 16/12/2026 — 0.5.1 (besoins de Reelin)
 Fait : S-06 (clé de reprise du compteur, `/v1/counters`), S-07 (transfert de propriété d'un
 espace réservé), S-08 (organisations hébergées sous `/o/<nom>`, `org-add`, client réseau), module
 `project` (S-05). Changements visibles par les applis : `docs/API.md`. Cleis n'a rien à changer
 pour suivre : tout est ajouté, rien n'est renommé ; il en profite en passant à l'étiquette
-`v0.6.0` (seul `NextNumber` reçoit un champ `key`, à mettre à `None` s'il le construit).
+`v0.5.1` (seul `NextNumber` reçoit un champ `key`, à mettre à `None` s'il le construit).
 
 ## 14/12/2026 — création (0.5.0 en cours)
 Dépôt créé par l'utilisateur ; le serveur, le chiffrement, le client réseau et les formats

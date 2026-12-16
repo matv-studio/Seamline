@@ -27,7 +27,8 @@ README ni la description (demande du 15/12/2026). Rust. Dépôt `matv-studio/Sea
   `proto: …`, `crypto: …`, `net: …`, `ci: …`, `docs: …`), terminés par `Co-Authored-By` et
   `Claude-Session`.
 - Une seule branche : `main`, verte (CI à chaque poussée). Pas de PR.
-- Version : `version` du `Cargo.toml` de l'espace de travail ; notes en anglais dans
+- Version : `version` du `Cargo.toml` de l'espace de travail ; **chaque mise à jour monte de
+  0.0.1** (0.5.0 → 0.5.1 → 0.5.2…, demande du 16/12/2026), quel que soit le contenu ; notes en anglais dans
   `docs/notes/vX.Y.Z.md` ; **quand l'utilisateur valide**, `gh api -X POST
   repos/matv-studio/Seamline/actions/workflows/tag.yml/dispatches -f ref=main -f
   'inputs[version]=vX.Y.Z' -f 'inputs[commit]=<sha>'` (étiquette, puis Build sur GitHub) ;

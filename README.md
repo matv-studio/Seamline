@@ -18,5 +18,5 @@ space's key.
 Apps depend on it by a tag of this repository:
 
 ```toml
-seamline-proto = { git = "<this repository>", tag = "v0.6.0" }
+seamline-proto = { git = "<this repository>", tag = "v0.5.1" }
 ```

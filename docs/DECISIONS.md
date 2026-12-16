@@ -34,7 +34,7 @@ Les décisions du serveur prises quand il faisait partie de Cleis gardent leur n
   tâches s'ajoutent dans chacun) ; le même numéro relie ce projet au projet de Reelin. Format
   commun dans `seamline-proto` (ajout seulement : un module `project` avec le numéro normalisé
   et une fonction de comparaison), décidé quand Reelin s'y branche.
-  - Fait en 0.6.0 (16/12/2026) : `seamline_proto::project` : `COUNTER` (« dossier », le compteur
+  - Fait en 0.5.1 (16/12/2026) : `seamline_proto::project` : `COUNTER` (« dossier », le compteur
     commun des numéros de projet), `normalize` (espaces retirés, capitales, zéros de tête retirés
     d'un numéro tout en chiffres), `same`, `value`.
 - **S-06 (16/12/2026, besoin de Reelin) — Compteur : clé de reprise, lecture.** La loi demande
@@ -64,7 +64,7 @@ Les décisions du serveur prises quand il faisait partie de Cleis gardent leur n
   place ce chemin devant chaque requête (`Client::endpoint`) ; `org::server_address` le garde dans
   l'adresse saisie ; `/v1/hello` donne ses adresses avec ce chemin. L'organisation du serveur ne change pas : un serveur sans `orgs/` se comporte
   comme avant, et une appli construite sur 0.5.0 continue de l'atteindre ; seule une appli
-  construite sur 0.6.0 peut rejoindre une organisation hébergée.
+  construite sur 0.5.1 peut rejoindre une organisation hébergée.
   - Écarté : une base commune avec une colonne d'organisation dans chaque table (toutes les
     requêtes à revoir, risque de fuite entre organisations).
   - En suspens : créer une organisation depuis une appli (aujourd'hui en ligne de commande, sur
@@ -73,3 +73,8 @@ Les décisions du serveur prises quand il faisait partie de Cleis gardent leur n
   `r.…` réglables par les administrateurs d'une appli et vérifiées par le serveur (D-28 de
   Reelin, une fois ses rôles définis) ; filtrage des lectures par sorte ; un compte « robot »
   sans fenêtre (aujourd'hui un membre ordinaire suffit).
+- **S-09 (16/12/2026, demande de l'utilisateur) — Numéros de version.** Chaque mise à jour de
+  Seamline monte de 0.0.1 (0.5.0, 0.5.1, 0.5.2…), quel que soit son contenu. Une étiquette v0.6.0
+  posée par erreur sur `929a719` le même jour (construction annulée, rien publié) est à retirer
+  par l'utilisateur : la session ne peut pas supprimer d'étiquette ; les mêmes changements sont
+  v0.5.1.
