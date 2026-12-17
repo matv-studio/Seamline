@@ -90,6 +90,13 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/v1/sending/test", post(test_sending))
         .route("/v1/backup", get(backup))
+        .route("/v1/pieces", post(pieces))
+        .route("/v1/storage", get(crate::storage::view))
+        .route("/v1/storage/backup", post(crate::storage::back_up_now))
+        .route("/v1/storage/file", get(crate::storage::file))
+        .route("/v1/storage/restore", post(crate::storage::restore_named))
+        .route("/v1/storage/delete", post(crate::storage::delete))
+        .route("/v1/storage/copies", post(crate::storage::copies))
         .route(
             "/v1/restore",
             post(restore).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
@@ -124,6 +131,9 @@ fn reads_only(path: &str) -> bool {
             | "/v1/me/devices"
             | "/v1/versions"
             | "/v1/backup"
+            | "/v1/pieces"
+            | "/v1/storage"
+            | "/v1/storage/file"
             | "/v1/sending/test"
             | "/v1/counters"
     ) || path.starts_with("/cal/")
@@ -458,7 +468,7 @@ pub struct Caller {
 }
 
 impl Caller {
-    fn full(&self) -> Result<(), ApiErr> {
+    pub(crate) fn full(&self) -> Result<(), ApiErr> {
         if self.setup_only {
             Err(ApiErr(
                 StatusCode::FORBIDDEN,
@@ -471,7 +481,7 @@ impl Caller {
         }
     }
 
-    fn can(&self, p: Perm) -> Result<(), ApiErr> {
+    pub(crate) fn can(&self, p: Perm) -> Result<(), ApiErr> {
         self.full()?;
         if self.role.can(p) {
             Ok(())
@@ -480,7 +490,7 @@ impl Caller {
         }
     }
 
-    fn event(&self, action: Action) -> Event {
+    pub(crate) fn event(&self, action: Action) -> Event {
         Event {
             seq: 0,
             at: now(),
@@ -2282,9 +2292,17 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
     let mut st = conn.prepare(&format!(
         "SELECT {ROW_COLS}, seq FROM records WHERE seq > ?1 AND space IN (SELECT space FROM access WHERE member = ?2) ORDER BY seq LIMIT {PAGE}"
     ))?;
+    let lazy = req.lazy_blobs;
+    let thin = |mut r: Row| {
+        // 0.5.4: a file's pieces come by `/v1/pieces` when the file is opened.
+        if lazy && r.kind == "blob" {
+            r.sealed = Vec::new();
+        }
+        r
+    };
     let mut rows: Vec<(Row, u64)> = st
         .query_map(params![req.since as i64, me], |r| {
-            Ok((row_from(r)?, r.get::<_, i64>(9)? as u64))
+            Ok((thin(row_from(r)?), r.get::<_, i64>(9)? as u64))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut st = conn.prepare(&format!(
@@ -2334,7 +2352,7 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
         ))?;
         let mut stopped = None;
         for r in st.query_map(params![s.to_string(), k0, i0], row_from)? {
-            let r = r?;
+            let r = thin(r?);
             if out.iter().any(|o| o.kind == r.kind && o.id == r.id) {
                 continue;
             }
@@ -2363,6 +2381,33 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
         full_rest,
         full_after,
     }))
+}
+
+/// 0.5.4: file pieces by id, from the spaces the caller reaches (at most `PULL_BYTES` an
+/// answer; the app asks again for the rest).
+async fn pieces(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<seamline_proto::org::Pieces>,
+) -> Res<Vec<Row>> {
+    caller.full()?;
+    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    let me = caller.id.to_string();
+    let mut st = conn.prepare(&format!(
+        "SELECT {ROW_COLS} FROM records WHERE kind = 'blob' AND id = ?1 AND space IN (SELECT space FROM access WHERE member = ?2)"
+    ))?;
+    let mut out = vec![];
+    let mut bytes = 0usize;
+    for id in &req.ids {
+        if let Some(r) = st.query_row(params![id, me], row_from).optional()? {
+            if !out.is_empty() && bytes + r.sealed.len() > seamline_proto::org::PULL_BYTES {
+                break;
+            }
+            bytes += r.sealed.len();
+            out.push(r);
+        }
+    }
+    Ok(Json(out))
 }
 
 fn existing(conn: &Connection, kind: &str, id: &str) -> rusqlite::Result<Option<Row>> {
@@ -3668,12 +3713,17 @@ async fn restore(
     caller: Caller,
     body: axum::body::Bytes,
 ) -> Res<PushReply> {
+    restore_bytes(&app, &caller, &body)
+}
+
+/// [`restore`], from bytes (a backup sent by the app, or one of the server's own, 0.5.4).
+pub(crate) fn restore_bytes(app: &Arc<App>, caller: &Caller, body: &[u8]) -> Res<PushReply> {
     caller.can(Perm::Admins)?;
     if !caller.role.is_admin() {
         return Err(ApiErr::forbidden("Administrators only."));
     }
     let tmp = app.dir.join(format!("restore-{}.db", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, &body).map_err(|e| ApiErr::bad(&e.to_string()))?;
+    std::fs::write(&tmp, body).map_err(|e| ApiErr::bad(&e.to_string()))?;
     let check = (|| -> Result<(), ApiErr> {
         let other = Connection::open(&tmp)?;
         let ok: String = other.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;

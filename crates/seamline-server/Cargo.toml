@@ -33,6 +33,9 @@ flate2 = "1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto", "pem"] }
 if-addrs = "0.15"
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
+russh-sftp = "2"
+seamline-net.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"

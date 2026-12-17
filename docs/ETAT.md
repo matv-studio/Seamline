@@ -1,5 +1,12 @@
 # Seamline — état
 
+## 17/12/2026 — 0.5.4 en préparation (S-13)
+L'organisation sur son serveur seulement (Cleis maquette 91, option A) : `Pull.lazy_blobs` et
+`/v1/pieces`, `/v1/storage*` (dossier et taille des données, sauvegardes du serveur, Back up
+now, Download, Restore, Delete, copies SFTP / WebDAV faites par le serveur, `storage.rs`).
+Essais : `big_pulls_come_in_parts` (fin), `backups_kept_by_the_server`. Pas encore étiquetée :
+Cleis doit suivre (stockage en mémoire, passage à 0.5.3).
+
 ## 17/12/2026 — 0.5.3
 S-10 : `POST /v1/server-update/archive`, l'archive apportée par l'appli quand le serveur ne joint
 pas GitHub (« GitHub: timeout: connect » vu sur un serveur du bureau). 0.5.2 publiée complète

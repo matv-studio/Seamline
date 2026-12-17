@@ -21,6 +21,17 @@ pub struct Config {
     pub oidc: Vec<Oidc>,
     /// Mockup 62b (D-200): the addresses given to members' apps.
     pub addresses: Addresses,
+    /// 0.5.4 (Cleis mockup 91): places the server copies its backups to, with their secrets.
+    pub copies: Vec<Copy>,
+}
+
+/// A place the server copies its backups to (`[[copies]]`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Copy {
+    pub id: String,
+    #[serde(flatten)]
+    pub spec: seamline_proto::org::CopySpec,
 }
 
 /// The cards' addresses are given unless listed in `off`; `added` are names (DNS) or addresses
@@ -40,6 +51,7 @@ impl Default for Config {
             sms: None,
             oidc: vec![],
             addresses: Addresses::default(),
+            copies: vec![],
         }
     }
 }

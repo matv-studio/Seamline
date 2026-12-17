@@ -1142,7 +1142,7 @@ pub struct Row {
     pub key_gen: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Pull {
     pub since: u64,
     /// Spaces to send whole, whatever their change numbers (a space just shared with this
@@ -1153,6 +1153,17 @@ pub struct Pull {
     /// with files comes in several answers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_after: Option<(String, String)>,
+    /// 0.5.4: file pieces (`blob` rows) sent without their bytes; the app asks for them by
+    /// [`Pieces`] when a file is opened (nothing of the organization kept on the computers).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lazy_blobs: bool,
+}
+
+/// 0.5.4: file pieces asked by id (`POST /v1/pieces`), answered as rows of the spaces the
+/// caller reaches.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pieces {
+    pub ids: Vec<String>,
 }
 
 /// Bytes of sealed rows a pull answer carries at most (at least one row): a vault with files
@@ -1825,4 +1836,95 @@ mod tests {
         p.record_activity = false;
         assert!(!p.records(Action::Revoked));
     }
+}
+
+// ---------- 0.5.4: the organization's data and its backups, kept by the server ----------
+
+/// `GET /v1/storage` (Backups permission): where the server keeps the organization, its
+/// backups and the copies it makes elsewhere. No secret ever comes back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Storage {
+    /// The server's data folder, as the server's machine names it.
+    pub data_dir: String,
+    /// Bytes of the organization's data (its file and what goes with it).
+    pub data_bytes: u64,
+    /// The backups folder; empty when automatic backups are off.
+    pub backups_dir: String,
+    pub every_hours: u32,
+    pub keep: u32,
+    /// Newest first: on the server, then those seen at each copy at its last run.
+    pub backups: Vec<BackupFile>,
+    pub copies: Vec<CopyView>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupFile {
+    pub name: String,
+    /// Seconds since 1970.
+    pub at: i64,
+    pub bytes: u64,
+    /// `None`: on the server; else the copy's id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
+    /// Made by hand (Back up now), by this member.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// A place the server copies its backups to, as shown to the app.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CopyView {
+    pub id: String,
+    /// `sftp` or `webdav`.
+    pub kind: String,
+    /// `user@host:path` or the folder's address.
+    pub place: String,
+    pub every_hours: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A copy given to the server (`POST /v1/storage/copies`): its secret stays on the server.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CopySpec {
+    /// `sftp` or `webdav`.
+    pub kind: String,
+    /// SFTP: host name or address; WebDAV: the folder's `https://` address.
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// SFTP: the folder on the machine.
+    pub path: String,
+    pub password: String,
+    /// SFTP: a private key (OpenSSH), used before the password.
+    pub key: String,
+    /// SFTP: the machine's key (`SHA256:…`), kept at the first connection when empty.
+    pub host_key: String,
+    pub every_hours: u32,
+}
+
+/// `POST /v1/storage/copies`: one change at a time.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CopyChange {
+    /// Added (no `id`) or put in place of the copy `id` (Move…).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec: Option<CopySpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Disconnect: the copy stops; what it holds stays there.
+    pub remove: bool,
+}
+
+/// `POST /v1/storage/restore`, `/v1/storage/delete`, `GET /v1/storage/file?name=`: a backup
+/// of the server by its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupName {
+    pub name: String,
 }

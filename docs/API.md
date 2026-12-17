@@ -4,6 +4,18 @@ Ce que chaque version change pour Cleis, Reelin et les applis à venir : routes,
 Règle (S-03) : ajout seulement, `#[serde(default)]`, jamais de renommage ; une appli suit en changeant
 son étiquette. Détails et raisons : `docs/DECISIONS.md`.
 
+## v0.5.4 (17/12/2026)
+
+| Quoi | Changement | Ce que l'appli fait |
+| --- | --- | --- |
+| `POST /v1/pull` | `Pull.lazy_blobs` (défaut faux) : les morceaux de fichiers (`blob`) arrivent sans leurs octets (S-13) | Une appli qui ne garde rien de l'organisation le met à vrai et demande les octets à l'ouverture d'un fichier. `Pull` dérive `Default` : ajouter `..Default::default()` aux constructions. |
+| `POST /v1/pieces` | Nouvelle lecture `{ids}` → les lignes `blob` de ces ids dans les espaces du membre (au plus `PULL_BYTES` par réponse) | Redemander le reste tant que la réponse n'est pas vide et qu'il en manque. |
+| `GET /v1/storage` | Nouvelle lecture (permission Backups) : dossier des données, taille, dossier des sauvegardes, `backups` (serveur et copies, la plus récente d'abord, `by` pour Back up now), `copies` (sans secret) | Settings › Sync & backups de l'organisation (maquette 91 de Cleis). |
+| `POST /v1/storage/backup` | Back up now : sauvegarde du serveur, copiée ensuite à chaque copie ; rend `Storage` | Bouton Back up now. |
+| `GET /v1/storage/file?name=` | Octets d'une sauvegarde du serveur (scellés comme `/v1/backup`) | Download. |
+| `POST /v1/storage/restore`, `/v1/storage/delete` | `{name}` : une sauvegarde du serveur remise (comme `/v1/restore`) ou effacée | Restore…, Delete. |
+| `POST /v1/storage/copies` | `CopyChange {spec, id, remove}` : ajout, Move… (`id` + `spec`, secret gardé s'il n'est pas redonné), Disconnect (`remove`). SFTP (clé de la machine gardée au premier contact) ou WebDAV `https://` (certificat épinglé au premier contact) ; secrets gardés dans `seamline-server.toml` | Add a copy, Move…, Disconnect. Une place injoignable est refusée (`bad_request`). |
+
 ## v0.5.3 (17/12/2026)
 
 | Quoi | Changement | Ce que l'appli fait |

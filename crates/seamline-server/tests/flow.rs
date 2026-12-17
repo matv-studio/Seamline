@@ -328,6 +328,7 @@ fn organization_flow() {
                 since: 0,
                 full: vec![],
                 full_after: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -405,6 +406,7 @@ fn organization_flow() {
                 since: 1,
                 full: vec![],
                 full_after: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -437,6 +439,7 @@ fn organization_flow() {
                 since: 0,
                 full: vec![],
                 full_after: None,
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -461,6 +464,7 @@ fn organization_flow() {
                 since: 0,
                 full: vec![],
                 full_after: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -858,6 +862,7 @@ fn organization_flow() {
                 since: 0,
                 full: vec![general],
                 full_after: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -925,6 +930,7 @@ fn organization_flow() {
                 since: st.seq,
                 full: vec![],
                 full_after: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1575,6 +1581,7 @@ fn big_pulls_come_in_parts() {
                     since,
                     full: vec![],
                     full_after: None,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1604,6 +1611,7 @@ fn big_pulls_come_in_parts() {
                     since,
                     full: std::mem::take(&mut full),
                     full_after: after.take(),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1619,6 +1627,121 @@ fn big_pulls_come_in_parts() {
     }
     got.sort();
     assert_eq!(got, want);
+
+    // 0.5.4: pieces without their bytes, then asked by id (a file opened in the app).
+    let ch: Changes = lea
+        .client
+        .call(
+            "/v1/pull",
+            &Pull {
+                since: 0,
+                lazy_blobs: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(ch.rows.len(), all.len());
+    assert!(
+        ch.rows
+            .iter()
+            .filter(|r| r.kind == "blob")
+            .all(|r| r.sealed.is_empty())
+    );
+    assert!(
+        ch.rows
+            .iter()
+            .any(|r| r.kind != "blob" && !r.sealed.is_empty())
+    );
+    let ids: Vec<String> = (0..14).map(|n| format!("file.{n}")).collect();
+    let mut got: Vec<Row> = vec![];
+    while got.len() < ids.len() {
+        let rest: Vec<String> = ids[got.len()..].to_vec();
+        let part: Vec<Row> = lea
+            .client
+            .call("/v1/pieces", &Pieces { ids: rest })
+            .unwrap();
+        assert!(!part.is_empty());
+        got.extend(part);
+    }
+    assert!(
+        got.iter()
+            .enumerate()
+            .all(|(n, r)| r.sealed == vec![n as u8; 4 << 20])
+    );
+    // Another's space gives nothing.
+    let none: Vec<Row> = lea
+        .client
+        .call(
+            "/v1/pieces",
+            &Pieces {
+                ids: vec!["nothing".into()],
+            },
+        )
+        .unwrap();
+    assert!(none.is_empty());
+    srv.stop();
+}
+
+/// 0.5.4 (Cleis mockup 91): the server keeps the backups: Back up now, listed with who made
+/// it, downloaded, put back, deleted; a copy to a place that does not answer is refused.
+#[test]
+fn backups_kept_by_the_server() {
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let srv = Server::start(dir.clone());
+    let mut lea = join(&srv.addr, &code, "Lea Martin", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let st: Storage = lea.client.get("/v1/storage").unwrap();
+    assert_eq!(st.data_dir, dir.display().to_string());
+    assert!(st.data_bytes > 0);
+    assert!(st.backups.is_empty());
+    let st: Storage = lea.client.call("/v1/storage/backup", &()).unwrap();
+    assert_eq!(st.backups.len(), 1);
+    let b = st.backups[0].clone();
+    assert_eq!(b.by.as_deref(), Some("Lea Martin"));
+    assert!(b.copy.is_none() && b.bytes > 0 && b.at > 0);
+    let bytes = lea
+        .client
+        .send("GET", &format!("/v1/storage/file?name={}", b.name), None)
+        .unwrap();
+    assert_eq!(bytes.status, 200);
+    assert_eq!(bytes.body.len() as u64, b.bytes);
+    let r = lea
+        .client
+        .send("GET", "/v1/storage/file?name=../server.db", None)
+        .unwrap();
+    assert_eq!(r.status, 400);
+    let _: PushReply = lea
+        .client
+        .call(
+            "/v1/storage/restore",
+            &BackupName {
+                name: b.name.clone(),
+            },
+        )
+        .unwrap();
+    // A copy elsewhere that cannot be reached: refused, nothing kept.
+    let r = lea.client.call::<_, Storage>(
+        "/v1/storage/copies",
+        &CopyChange {
+            spec: Some(CopySpec {
+                kind: "webdav".into(),
+                host: "https://127.0.0.1:1/Backups".into(),
+                user: "backup".into(),
+                password: "x".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    assert!(r.is_err());
+    let st: Storage = lea.client.get("/v1/storage").unwrap();
+    assert!(st.copies.is_empty());
+    let st: Storage = lea
+        .client
+        .call("/v1/storage/delete", &BackupName { name: b.name })
+        .unwrap();
+    assert!(st.backups.is_empty());
     srv.stop();
 }
 

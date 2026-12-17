@@ -15,6 +15,7 @@ pub mod delivery;
 pub mod local;
 pub mod oidc;
 pub mod selfupdate;
+pub mod storage;
 pub mod tls;
 
 use axum::http::StatusCode;
@@ -81,6 +82,8 @@ pub struct App {
     pub keys: oidc::KeyCache,
     /// Codes kept instead of sent (`capture_codes`, tests).
     pub outbox: Mutex<Option<Vec<delivery::Sent>>>,
+    /// 0.5.4: where the backups go and how each copy last went.
+    pub storage: Mutex<storage::State>,
     /// D-181: the organization moved there (`host:port`); this place only says so.
     pub moved: Mutex<Option<String>>,
     /// D-192: raised by every write that went through (`api::changes`); `/v1/wait` answers as
@@ -380,6 +383,7 @@ impl App {
             ),
             keys: oidc::KeyCache::default(),
             outbox: Mutex::new(None),
+            storage: Mutex::new(storage::State::default()),
             prefix,
         }))
     }
@@ -602,11 +606,18 @@ fn civil(days: i64) -> (i64, u32, u32) {
 /// Runs the automatic backups of the configuration until the process ends.
 pub async fn backup_loop(app: Arc<App>, dir: PathBuf, every_hours: u32, keep: u32) {
     let every = std::time::Duration::from_secs(u64::from(every_hours.max(1)) * 3600);
+    app.storage
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .backups_dir = Some(dir.clone());
     loop {
         let a = app.clone();
         let (d, k) = (dir.clone(), keep);
         match tokio::task::spawn_blocking(move || a.backup_to(&d, k)).await {
-            Ok(Ok(p)) => println!("backup: {}", p.display()),
+            Ok(Ok(p)) => {
+                println!("backup: {}", p.display());
+                storage::copy_out(app.clone(), p).await;
+            }
             Ok(Err(e)) => eprintln!("backup failed: {e}"),
             Err(e) => eprintln!("backup failed: {e}"),
         }

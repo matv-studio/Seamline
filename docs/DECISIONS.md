@@ -111,3 +111,16 @@ Les décisions du serveur prises quand il faisait partie de Cleis gardent leur n
   GitHub reste le secours.
 - Vérifié le 17/12 : l'iMac a les cibles `aarch64-apple-darwin` et `x86_64-apple-darwin`, les
   Command Line Tools et 17 Go libres ; le PC 96 Go.
+
+## S-13 — L'organisation sur son serveur seulement (17/12/2026, Cleis maquette 91)
+
+Demande de l'utilisateur (21:45, 22:00) : les membres ne gardent rien de l'organisation sur leurs
+ordinateurs (option A : lu sur le serveur, gardé en mémoire pendant que l'appli est ouverte).
+Le serveur prend ce que faisaient les applis : il dit où sont ses données et leur taille, fait
+ses sauvegardes (Back up now, liste, Download, Restore, Delete) et les copie lui-même en SFTP ou
+en WebDAV avec les identifiants donnés à « Add a copy », gardés dans `seamline-server.toml` comme
+ceux de l'envoi (D-187) ; jamais renvoyés. Les fichiers : `Pull.lazy_blobs` et `/v1/pieces`
+(octets lus à l'ouverture). OneDrive et Google Drive restent faits par une appli de Super Admin
+(ancienne façon). Historique d'une copie : ce qu'elle tenait à son dernier passage (en mémoire).
+En suspens : copies de OneDrive / Google faites sans rien garder sur l'ordinateur (côté appli).
+
