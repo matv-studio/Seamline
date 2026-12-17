@@ -119,14 +119,14 @@ mod tests {
 
     #[test]
     fn ports_added_where_missing() {
-        assert_eq!(with_port("192.168.5.216", 8443), "192.168.5.216:8443");
+        assert_eq!(with_port("192.168.1.216", 8443), "192.168.1.216:8443");
         assert_eq!(
             with_port("vault.example-studio.lan:9443", 8443),
             "vault.example-studio.lan:9443"
         );
         assert_eq!(with_port("fd00::1", 8443), "[fd00::1]:8443");
         assert_eq!(with_port("[fd00::1]:9000", 8443), "[fd00::1]:9000");
-        assert_eq!(port_of(Some("192.168.5.38:9443")), 9443);
+        assert_eq!(port_of(Some("192.168.1.38:9443")), 9443);
         assert_eq!(port_of(None), 8443);
     }
 

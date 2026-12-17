@@ -45,10 +45,10 @@ README ni la description (demande du 15/12/2026). Rust. Dépôt `matv-studio/Sea
 - Code repris d'un projet tiers : mention dans le fichier et dans `THIRD_PARTY.md`.
 
 ## Serveur du NAS : mise à jour à la main
-Paquet copié par l'utilisateur dans `\\192.168.5.38\home\Cleis-BACKUP`
-(= `/share/homes/Montage/Cleis-BACKUP`, NAS QNAP TS-863U-RP x86-64, compte SSH `Montage`,
-`sudo` obligatoire). Commande, en SSH sur le NAS :
-`sudo sh /share/homes/Montage/Cleis-BACKUP/SeamlineServer_X.Y.Z_x86_64.qpkg; sudo /etc/init.d/SeamlineServer.sh start`
+Paquet copié par l'utilisateur dans le dossier personnel du compte SSH du NAS (adresse, compte et
+chemins : doc projet `claude/nas-seamline.md` ; jamais dans ce dépôt public), `sudo`
+obligatoire. Commande, en SSH sur le NAS :
+`sudo sh <dossier>/SeamlineServer_X.Y.Z_x86_64.qpkg; sudo /etc/init.d/SeamlineServer.sh start`
 La première fois, le paquet arrête et éteint `CleisServer` et garde son dossier de données
 (`/share/CACHEDEV1_DATA/.cleis-server`) ; `CleisServer` se retire ensuite d'App Center.
 
