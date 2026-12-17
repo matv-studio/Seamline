@@ -4,6 +4,12 @@ Ce que chaque version change pour Cleis, Reelin et les applis à venir : routes,
 Règle (S-03) : ajout seulement, `#[serde(default)]`, jamais de renommage ; une appli suit en changeant
 son étiquette. Détails et raisons : `docs/DECISIONS.md`.
 
+## v0.5.3 (17/12/2026)
+
+| Quoi | Changement | Ce que l'appli fait |
+| --- | --- | --- |
+| `POST /v1/server-update/archive?version=&name=&sum=` | Nouvelle écriture (Super Admin) : le corps est l'archive `Seamline-Server-<v>-<sha>.zip` lue sur GitHub par l'appli, `sum` sa ligne de `SHA256SUMS` (hex, 64 caractères). Le serveur vérifie la somme puis s'installe comme avec `POST /v1/server-update` ; même suivi par `GET /v1/server-update` (S-10) | Facultatif : quand la mise à jour échoue parce que le serveur ne joint pas GitHub (`GitHub: …` dans l'erreur), l'appli télécharge l'archive et l'envoie. Un serveur d'avant 0.5.3 répond 404. |
+
 ## v0.5.1 (16/12/2026)
 
 | Quoi | Changement | Ce que l'appli fait |

@@ -50,7 +50,8 @@ $macJob = Start-Job -ArgumentList $Mac, $imacRepo, $sha, $out -ScriptBlock {
   $cmd = "set -e; . ~/.cargo/env; [ -d ~/$imacRepo/.git ] || git clone --quiet https://github.com/matv-studio/Seamline.git ~/$imacRepo; " +
     "cd ~/$imacRepo && git fetch --quiet --force --tags origin && git checkout --quiet --force $sha && " +
     "for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release -p seamline-server --locked --target `$t; " +
-    "codesign --force --sign - --timestamp=none target/`$t/release/seamline-server; done"
+    "codesign --force --sign - --timestamp=none target/`$t/release/seamline-server; " +
+    "if otool -L target/`$t/release/seamline-server | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/Library/)'; then echo 'needs a library outside the system'; exit 1; fi; done"
   ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=20 $Mac $cmd *>&1 | Out-File -Append -Encoding utf8 "$out\mac.log"
   Check 'macOS servers'
   scp -q "${Mac}:$imacRepo/target/aarch64-apple-darwin/release/seamline-server" "$out\mac-server\macos-arm64\seamline-server"; Check 'macos-arm64'
@@ -68,6 +69,10 @@ cargo build --release -p seamline-server --locked
 $built = $LASTEXITCODE
 Pop-Location
 if ($built -ne 0) { Stop-Job $macJob; throw "failed: Windows build (exit $built)" }
+# S-11: the server must start on a Windows without the Visual C++ runtime.
+if (Select-String -Path "$depot\target\release\seamline-server.exe" -Pattern 'VCRUNTIME140.dll' -SimpleMatch -Quiet) {
+  Stop-Job $macJob; throw 'seamline-server.exe needs VCRUNTIME140.dll (crt-static missing)'
+}
 Copy-Item "$depot\target\release\seamline-server.exe" "$out\win-server\seamline-server.exe"
 
 Step 'Waiting for the iMac'

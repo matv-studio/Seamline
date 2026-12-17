@@ -35,6 +35,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release -p seamline-server --locked --target ${{ matrix.target }}
+      # S-11: no shared library at all (any NAS, any old distribution).
+      - name: Static executable
+        run: |
+          f=target/${{ matrix.target }}/release/seamline-server
+          file "$f"
+          if readelf -d "$f" | grep -q NEEDED; then readelf -d "$f"; echo "needs shared libraries"; exit 1; fi
       - run: |
           mkdir -p bin
           cp target/${{ matrix.target }}/release/seamline-server "bin/seamline-server-${{ matrix.qnap }}"
@@ -85,6 +91,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release -p seamline-server --locked
+      # S-11: the server must start on a machine without the Visual C++ runtime.
+      - name: No VCRUNTIME140.dll needed
+        shell: pwsh
+        run: |
+          if (Select-String -Path target/release/seamline-server.exe -Pattern 'VCRUNTIME140.dll' -SimpleMatch -Quiet) {
+            throw 'seamline-server.exe needs VCRUNTIME140.dll (crt-static missing)'
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: server-windows-x64
@@ -104,6 +117,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release -p seamline-server --locked
+      # S-11: only the system's own libraries (present on every Mac).
+      - name: System libraries only
+        run: |
+          otool -L target/release/seamline-server
+          if otool -L target/release/seamline-server | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/Library/)'; then
+            echo "needs a library outside the system"; exit 1
+          fi
       - run: codesign --force --sign - --timestamp=none target/release/seamline-server
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

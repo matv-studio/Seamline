@@ -79,6 +79,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/rotate", post(rotate))
         .route("/v1/sending", get(sending).post(set_sending))
         .route("/v1/server-update", get(update_status).post(update_server))
+        // S-10: the archive brought by the app (a server that cannot reach GitHub).
+        .route(
+            "/v1/server-update/archive",
+            post(update_server_given).layer(DefaultBodyLimit::max(128 * 1024 * 1024)),
+        )
         .route(
             "/v1/addresses",
             get(server_addresses).post(set_server_addresses),
@@ -4266,6 +4271,41 @@ async fn update_server(
         return Ok(Json(crate::selfupdate::status()));
     }
     crate::selfupdate::start(v, crate::selfupdate::api());
+    Ok(Json(crate::selfupdate::status()))
+}
+
+/// Where the archive brought by the app comes from (S-10).
+#[derive(serde::Deserialize)]
+struct GivenArchive {
+    version: String,
+    /// The archive's name on GitHub (`Seamline-Server-<v>-<sha>.zip`).
+    name: String,
+    /// Its line of `SHA256SUMS` (hex).
+    sum: String,
+}
+
+async fn update_server_given(
+    caller: Caller,
+    axum::extract::Query(q): axum::extract::Query<GivenArchive>,
+    body: axum::body::Bytes,
+) -> Res<crate::selfupdate::Status> {
+    caller.can(Perm::Admins)?;
+    if crate::local::replaying().is_some() {
+        return Err(ApiErr::bad("A shared folder has no server to update."));
+    }
+    let v = q.version.trim().trim_start_matches('v').to_owned();
+    let fine = |x: &str| {
+        !x.is_empty()
+            && x.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+    };
+    if !fine(&v) || !fine(&q.name) || q.sum.len() != 64 {
+        return Err(ApiErr::bad("Which version?"));
+    }
+    if crate::selfupdate::status().state == "downloading" {
+        return Ok(Json(crate::selfupdate::status()));
+    }
+    crate::selfupdate::start_given(v, q.name, q.sum, body.to_vec());
     Ok(Json(crate::selfupdate::status()))
 }
 

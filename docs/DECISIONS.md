@@ -78,3 +78,26 @@ Les décisions du serveur prises quand il faisait partie de Cleis gardent leur n
   posée par erreur sur `929a719` le même jour (construction annulée, rien publié) est à retirer
   par l'utilisateur : la session ne peut pas supprimer d'étiquette ; les mêmes changements sont
   v0.5.1.
+- **S-10 (17/12/2026, demande de l'utilisateur) — L'archive apportée par l'appli.** Un serveur
+  du bureau ne joignait pas GitHub (« GitHub: timeout: connect » après « read on GitHub ») alors
+  que Cleis, sur le poste, le lisait sans peine : la mise à jour depuis l'appli échouait. `POST
+  /v1/server-update/archive?version=&name=&sum=` reçoit l'archive lue par l'appli et sa ligne de
+  `SHA256SUMS` ; le serveur vérifie la somme et s'installe comme s'il l'avait téléchargée (même
+  journal, même suivi). La somme vient de GitHub par l'appli d'un Super Admin connecté : même
+  confiance que la version qu'elle demande aujourd'hui.
+  - En suspens : signer les archives (le serveur vérifierait alors l'éditeur, pas seulement la
+    somme).
+
+
+## S-11 — Serveur Windows sans runtime Visual C++ (17/12/2026)
+- Constat : `seamline-server.exe` 0.5.2 importe `VCRUNTIME140.dll` ; sur un Windows sans le
+  runtime (serveur neuf), il s'arrête sans un mot (0xC0000135) : déplacement vers un serveur
+  Windows en échec, « Step 1 failed » sans détail.
+- Décision : `.cargo/config.toml` lie le runtime en statique (`+crt-static`, cibles MSVC) ;
+  `release.yml` et `release.ps1` refusent un exe qui nomme encore `VCRUNTIME140.dll`. Même
+  garde pour les autres systèmes : Linux et QNAP (musl) refusés s'ils demandent une
+  bibliothèque partagée (`readelf`, aussi dans `linux-build.sh`), macOS s'il demande une
+  bibliothèque hors de `/usr/lib` et `/System/Library` (`otool -L`). Cleis note le vrai code de
+  sortie du script d'installation et nomme ce cas.
+- Piège : une variable `RUSTFLAGS` remplace les `rustflags` du fichier (la CI, `-D warnings`,
+  ne construit pas l'exe livré).

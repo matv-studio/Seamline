@@ -48,6 +48,10 @@ work=$(mktemp -d)
 mkdir -p "$work/bin"
 install -m 755 target/x86_64-unknown-linux-musl/release/seamline-server "$work/bin/seamline-server-x86_64"
 install -m 755 target/aarch64-unknown-linux-musl/release/seamline-server "$work/bin/seamline-server-arm_64"
+# S-11: no shared library at all (any NAS, any old distribution).
+for f in "$work"/bin/seamline-server-*; do
+  if readelf -d "$f" | grep -q NEEDED; then echo "$f needs shared libraries"; exit 1; fi
+done
 file "$work/bin/"*
 
 echo "== QNAP packages"

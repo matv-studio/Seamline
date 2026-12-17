@@ -259,14 +259,45 @@ pub fn fetch_and_stage(api: &str, version: &str) -> Result<Restart, String> {
         bytes.len() as f64 / 1_048_576.
     ));
     let want = sum_of(&sums, &zip_name).ok_or("The archive is not in SHA256SUMS")?;
-    if seamline_crypto::hex(&seamline_crypto::sha256(&bytes)) != want {
+    stage_archive(&bytes, &want)
+}
+
+/// S-10 (17/12/2026): the archive brought by an administrator's app, when this server cannot
+/// reach GitHub (a NAS without a way out: « GitHub: timeout: connect »). The app read the
+/// archive and its `SHA256SUMS` line on GitHub itself; the server checks the archive against
+/// that line, then installs it as if it had downloaded it.
+pub fn given_and_stage(
+    version: &str,
+    name: &str,
+    sum: &str,
+    bytes: &[u8],
+) -> Result<Restart, String> {
+    note(&format!(
+        "{} → v{}, archive brought by the app",
+        env!("CARGO_PKG_VERSION"),
+        version.trim_start_matches('v')
+    ));
+    if !name.starts_with("Seamline-Server-") || !name.ends_with(".zip") {
+        return Err("Not a server archive".into());
+    }
+    note(&format!(
+        "{name} · {:.1} MB",
+        bytes.len() as f64 / 1_048_576.
+    ));
+    stage_archive(bytes, &sum.trim().to_lowercase())
+}
+
+/// The archive checked against its `SHA256SUMS` line (`want`), this machine's file taken out
+/// and put in place.
+fn stage_archive(bytes: &[u8], want: &str) -> Result<Restart, String> {
+    if seamline_crypto::hex(&seamline_crypto::sha256(bytes)) != want {
         return Err("The archive does not match SHA256SUMS: not installed".into());
     }
     note("matches SHA256SUMS");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let qnap = exe.to_string_lossy().contains("/.qpkg/");
     let entry = entry_for(std::env::consts::OS, std::env::consts::ARCH, qnap)?;
-    let (name, file) = named_in_zip(&bytes, &entry)?;
+    let (name, file) = named_in_zip(bytes, &entry)?;
     note(&format!("{name} taken out"));
     let r = stage(&exe, &file, qnap)?;
     note(match r {
@@ -417,6 +448,27 @@ fn follow_installer(log: &Path) {
 }
 
 /// The whole update, in the background: what it does is kept in `STATUS`.
+/// The same as [`start`], the archive given (S-10).
+pub fn start_given(version: String, name: String, sum: String, bytes: Vec<u8>) {
+    if let Ok(mut s) = STATUS.lock() {
+        *s = None;
+    }
+    set("downloading", &version, None);
+    std::thread::spawn(
+        move || match given_and_stage(&version, &name, &sum, &bytes) {
+            Ok(r) => {
+                set("restarting", &version, None);
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                restart(r);
+            }
+            Err(e) => {
+                note(&e);
+                set("failed", &version, Some(e))
+            }
+        },
+    );
+}
+
 pub fn start(version: String, api: String) {
     if let Ok(mut s) = STATUS.lock() {
         *s = None;
@@ -439,6 +491,24 @@ pub fn start(version: String, api: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S-10: an archive brought by the app is checked against the sum it came with.
+    #[test]
+    fn archive_given_is_checked() {
+        let e = given_and_stage("0.5.3", "notes.txt", &"0".repeat(64), b"x")
+            .err()
+            .unwrap();
+        assert_eq!(e, "Not a server archive");
+        let e = given_and_stage(
+            "0.5.3",
+            "Seamline-Server-0.5.3-abc1234.zip",
+            &"0".repeat(64),
+            b"not the archive",
+        )
+        .err()
+        .unwrap();
+        assert!(e.contains("does not match SHA256SUMS"), "{e}");
+    }
 
     /// 08/12/2026: an installer that ends while the server still runs is an update that
     /// failed, said with its last words; its lines are in the update's log.

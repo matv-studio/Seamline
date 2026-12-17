@@ -1,0 +1,5 @@
+# The Windows server runs on machines without the Visual C++ runtime (a fresh Windows Server):
+# without this, seamline-server.exe asks for VCRUNTIME140.dll and stops before printing anything
+# (S-11).
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

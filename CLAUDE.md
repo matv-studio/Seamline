@@ -36,7 +36,8 @@ README ni la description (demande du 15/12/2026). Rust. Dépôt `matv-studio/Sea
   machine virtuelle du PC comme pour Cleis (doc projet `claude/build-ci-versions.md`).
   L'utilisateur publie. Dossiers des builds sur le PC : `C:\MATV_LOCAL\_Interne\Seamline\ci\`
   (`depot\`, `versions\vX.Y.Z\`, `checks\`, `scripts\`, `_obso\`), rangés par `tools/local/tidy.ps1`
-  de Cleis (`-App Seamline`).
+  de Cleis (`-App Seamline`). Une version construite sur GitHub (Build de `tag.yml`) : ses
+  fichiers aussi téléchargés dans `versions\vX.Y.Z\dist\` du PC (demande du 17/12/2026).
 - Chiffrement : aucune primitive écrite à la main ; tout passe par `seamline-crypto` (octet de
   version en tête) ; toute combinaison nouvelle reçoit un essai avec un vecteur officiel.
 - Chaînes de protocole (`cleis/log/v1`, `cleis/sign-in/v1`, `cleis/escrow/`…) : jamais

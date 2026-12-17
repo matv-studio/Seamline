@@ -1,5 +1,12 @@
 # Seamline — état
 
+## 17/12/2026 — 0.5.3
+S-10 : `POST /v1/server-update/archive`, l'archive apportée par l'appli quand le serveur ne joint
+pas GitHub (« GitHub: timeout: connect » vu sur un serveur du bureau). 0.5.2 publiée complète
+(Build de GitHub, `macos-arm64` compris ; `ci: make no archive when a macOS server is missing`
+après l'étiquette). Le NAS passe à 0.5.3 à la main (paquet QNAP, `CLAUDE.md`) ; ensuite Cleis
+apporte l'archive lui-même si besoin.
+
 ## 17/12/2026 — 0.5.2
 La 0.5.1 publiée est le brouillon incomplet (archive sans `macos-arm64`) ; le complet a été
 supprimé. 0.5.2 = le même code, construit entier sur le PC et l'iMac (`tools/local/release.ps1`),
