@@ -1291,6 +1291,7 @@ fn organization_pin() {
         with: AccessWith::Pin,
         length: 4,
         again_hours: 8,
+        again_secs: None,
         idle_mins: None,
         tries: 3,
         ..Default::default()

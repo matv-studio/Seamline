@@ -392,8 +392,11 @@ pub struct AccessRule {
     pub with: AccessWith,
     /// PIN digits: 4, 6 or 8.
     pub length: u8,
-    /// Asked again after this many hours on a device.
+    /// Asked again after this many hours on a device (before 0.5.4; read when `again_secs`
+    /// is not set).
     pub again_hours: u32,
+    /// 0.5.4 (mockup 92): asked again after this many seconds on a device (30 s to a day).
+    pub again_secs: Option<u32>,
     /// Asked again after this many minutes without using Cleis (None: never).
     pub idle_mins: Option<u32>,
     /// Wrong passwords or PINs in a row before the member is locked out (until an admin
@@ -413,6 +416,9 @@ pub struct LockParts {
     pub library: bool,
     pub contacts: bool,
     pub calendar: bool,
+    /// 0.5.4 (mockup 92).
+    pub mail: bool,
+    pub billing: bool,
 }
 
 impl Default for LockParts {
@@ -422,13 +428,17 @@ impl Default for LockParts {
             library: true,
             contacts: false,
             calendar: true,
+            mail: false,
+            billing: false,
         }
     }
 }
 
 impl LockParts {
-    /// The parts, by the keys the app uses (`vault`, `library`, `contacts`, `calendar`).
-    pub const KEYS: [&'static str; 4] = ["vault", "library", "contacts", "calendar"];
+    /// The parts, by the keys the app uses.
+    pub const KEYS: [&'static str; 6] = [
+        "vault", "library", "contacts", "calendar", "mail", "billing",
+    ];
 
     pub fn has(&self, part: &str) -> bool {
         match part {
@@ -436,6 +446,8 @@ impl LockParts {
             "library" => self.library,
             "contacts" => self.contacts,
             "calendar" => self.calendar,
+            "mail" => self.mail,
+            "billing" => self.billing,
             _ => false,
         }
     }
@@ -446,6 +458,8 @@ impl LockParts {
             "library" => self.library = !self.library,
             "contacts" => self.contacts = !self.contacts,
             "calendar" => self.calendar = !self.calendar,
+            "mail" => self.mail = !self.mail,
+            "billing" => self.billing = !self.billing,
             _ => {}
         }
     }
@@ -458,6 +472,7 @@ impl Default for AccessRule {
             with: AccessWith::Password,
             length: 6,
             again_hours: 8,
+            again_secs: None,
             idle_mins: None,
             tries: 5,
             tabs: false,
@@ -467,6 +482,15 @@ impl Default for AccessRule {
 }
 
 impl AccessRule {
+    /// How long an unlocked device stays unlocked, in seconds (`again_secs`, else
+    /// `again_hours`).
+    pub fn again(&self) -> i64 {
+        match self.again_secs {
+            Some(s) => i64::from(s.max(30)),
+            None => i64::from(self.again_hours.max(1)) * 3600,
+        }
+    }
+
     /// Something is asked before the spaces show.
     pub fn asks(&self) -> bool {
         self.on

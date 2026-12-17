@@ -1789,11 +1789,7 @@ fn pin_check(
     conn.execute(
         "INSERT INTO pin_ok(member, device, expires) VALUES (?1, ?2, ?3)
          ON CONFLICT(member, device) DO UPDATE SET expires = excluded.expires",
-        params![
-            m.id.to_string(),
-            device,
-            t + i64::from(rule.again_hours.max(1)) * 3600
-        ],
+        params![m.id.to_string(), device, t + rule.again()],
     )?;
     Ok(())
 }
@@ -1820,14 +1816,10 @@ async fn set_access(
     db::meta_set_json(&conn, "pin", &req)?;
     conn.execute("DELETE FROM pin_ok", [])?;
     // The one who set it is not asked it right away on this device.
-    let hours = db::policy(&conn).access.again_hours.max(1);
+    let again = db::policy(&conn).access.again();
     conn.execute(
         "INSERT INTO pin_ok(member, device, expires) VALUES (?1, ?2, ?3)",
-        params![
-            caller.id.to_string(),
-            caller.device,
-            now() + i64::from(hours) * 3600
-        ],
+        params![caller.id.to_string(), caller.device, now() + again],
     )?;
     let mut e = caller.event(Action::PolicyChanged);
     e.note = "Organization password or PIN changed".into();

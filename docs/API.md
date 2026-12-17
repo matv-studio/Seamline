@@ -15,6 +15,8 @@ son étiquette. Détails et raisons : `docs/DECISIONS.md`.
 | `GET /v1/storage/file?name=` | Octets d'une sauvegarde du serveur (scellés comme `/v1/backup`) | Download. |
 | `POST /v1/storage/restore`, `/v1/storage/delete` | `{name}` : une sauvegarde du serveur remise (comme `/v1/restore`) ou effacée | Restore…, Delete. |
 | `POST /v1/storage/copies` | `CopyChange {spec, id, remove}` : ajout, Move… (`id` + `spec`, secret gardé s'il n'est pas redonné), Disconnect (`remove`). SFTP (clé de la machine gardée au premier contact) ou WebDAV `https://` (certificat épinglé au premier contact) ; secrets gardés dans `seamline-server.toml` | Add a copy, Move…, Disconnect. Une place injoignable est refusée (`bad_request`). |
+| `AccessRule` | `again_secs: Option<u32>` (30 s à un jour) ; `again()` rend le délai en secondes (`again_secs`, sinon `again_hours` × 3600) ; le serveur s'en sert pour `pin_ok` | Choix Lock again de la maquette 92 de Cleis ; écrire aussi `again_hours` (arrondi) pour les applis d'avant. |
+| `LockParts` | `mail`, `billing` (défaut faux) ; `KEYS` a six entrées | Onglets qui se ferment au verrouillage. |
 
 ## v0.5.3 (17/12/2026)
 
