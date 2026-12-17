@@ -1,5 +1,11 @@
 # Seamline — état
 
+## 17/12/2026 — 0.5.2
+La 0.5.1 publiée est le brouillon incomplet (archive sans `macos-arm64`) ; le complet a été
+supprimé. 0.5.2 = le même code, construit entier sur le PC et l'iMac (`tools/local/release.ps1`),
+le Build de GitHub lancé par `tag.yml` annulé aussitôt (sinon deux brouillons). Cleis 0.5.2 la
+prend. Adresse et compte du NAS sortis de `CLAUDE.md` (doc projet `claude/nas-seamline.md`).
+
 ## 16/12/2026 — 0.5.1 (besoins de Reelin)
 Fait : S-06 (clé de reprise du compteur, `/v1/counters`), S-07 (transfert de propriété d'un
 espace réservé), S-08 (organisations hébergées sous `/o/<nom>`, `org-add`, client réseau), module
