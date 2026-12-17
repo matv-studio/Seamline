@@ -31,9 +31,12 @@ README ni la description (demande du 15/12/2026). Rust. Dépôt `matv-studio/Sea
   0.0.1** (0.5.0 → 0.5.1 → 0.5.2…, demande du 16/12/2026), quel que soit le contenu ; notes en anglais dans
   `docs/notes/vX.Y.Z.md` ; **quand l'utilisateur valide**, `gh api -X POST
   repos/matv-studio/Seamline/actions/workflows/tag.yml/dispatches -f ref=main -f
-  'inputs[version]=vX.Y.Z' -f 'inputs[commit]=<sha>'` (étiquette, puis Build sur GitHub) ;
-  Windows et macOS : `tools/local/release.ps1 -Version vX.Y.Z` sur le PC (S-04), lancé par la
-  machine virtuelle du PC comme pour Cleis (doc projet `claude/build-ci-versions.md`).
+  'inputs[version]=vX.Y.Z' -f 'inputs[commit]=<sha>' -F 'inputs[build]=false'` (étiquette
+  seule), puis **tout se construit sur le PC et l'iMac** (demande du 17/12/2026, S-12) :
+  `tools/local/release.ps1 -Version vX.Y.Z` sur le PC (Windows, Linux et QNAP dans WSL, les deux
+  Mac sur l'iMac en même temps, archive, `SHA256SUMS`, brouillon), lancé par la machine
+  virtuelle du PC comme pour Cleis (doc projet `claude/build-ci-versions.md`). Le Build de
+  GitHub (`inputs[build]=true`) reste le secours quand une machine manque.
   L'utilisateur publie. Dossiers des builds sur le PC : `C:\MATV_LOCAL\_Interne\Seamline\ci\`
   (`depot\`, `versions\vX.Y.Z\`, `checks\`, `scripts\`, `_obso\`), rangés par `tools/local/tidy.ps1`
   de Cleis (`-App Seamline`). Une version construite sur GitHub (Build de `tag.yml`) : ses

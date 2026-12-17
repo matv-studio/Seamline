@@ -101,3 +101,13 @@ Les décisions du serveur prises quand il faisait partie de Cleis gardent leur n
   sortie du script d'installation et nomme ce cas.
 - Piège : une variable `RUSTFLAGS` remplace les `rustflags` du fichier (la CI, `-D warnings`,
   ne construit pas l'exe livré).
+
+## S-12 — Versions construites sur le PC et l'iMac (17/12/2026)
+- Constat : le Mac Apple silicon gratuit de GitHub manque souvent (0.5.0, 0.5.1, 0.5.3 : job
+  annulé faute de machine, archive absente, relance).
+- Décision (demande de l'utilisateur) : chaque version se construit sur le PC (Windows, Linux et
+  QNAP dans WSL) et l'iMac (Intel et Apple silicon en croisé, `aarch64-apple-darwin`),
+  `tools/local/release.ps1` ; `tag.yml` reçoit `build` (faux : étiquette seule). Le Build de
+  GitHub reste le secours.
+- Vérifié le 17/12 : l'iMac a les cibles `aarch64-apple-darwin` et `x86_64-apple-darwin`, les
+  Command Line Tools et 17 Go libres ; le PC 96 Go.

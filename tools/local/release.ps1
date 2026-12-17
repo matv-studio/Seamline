@@ -47,7 +47,7 @@ $macJob = Start-Job -ArgumentList $Mac, $imacRepo, $sha, $out -ScriptBlock {
   param($Mac, $imacRepo, $sha, $out)
   $ErrorActionPreference = 'Continue'
   function Check([string] $what) { if ($LASTEXITCODE -ne 0) { throw "failed: $what (exit $LASTEXITCODE)" } }
-  $cmd = "set -e; . ~/.cargo/env; [ -d ~/$imacRepo/.git ] || git clone --quiet https://github.com/matv-studio/Seamline.git ~/$imacRepo; " +
+  $cmd = "set -e; command -v cargo >/dev/null || . ~/.cargo/env; [ -d ~/$imacRepo/.git ] || git clone --quiet https://github.com/matv-studio/Seamline.git ~/$imacRepo; " +
     "cd ~/$imacRepo && git fetch --quiet --force --tags origin && git checkout --quiet --force $sha && " +
     "for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release -p seamline-server --locked --target `$t; " +
     "codesign --force --sign - --timestamp=none target/`$t/release/seamline-server; " +
