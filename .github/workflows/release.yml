@@ -137,6 +137,13 @@ jobs:
           install -m 755 art/server-bin-x86_64/seamline-server-x86_64 "$d/linux-x64/seamline-server"
           install -m 755 art/server-bin-arm_64/seamline-server-arm_64 "$d/linux-arm64/seamline-server"
           cp art/server-qnap/*.qpkg "$d/qnap/"
+          # 17/12/2026: a cancelled leg of the macOS matrix still let this job run (v0.5.1 and
+          # v0.5.2 went out without macos-arm64): on a public repository every server is needed.
+          if [ "${{ github.event.repository.private }}" != "true" ]; then
+            for m in windows-x64 macos-arm64 macos-x64; do
+              [ -d "art/server-$m" ] || { echo "::error::server-$m missing: no archive"; exit 1; }
+            done
+          fi
           for m in windows-x64 macos-arm64 macos-x64; do
             if [ -d "art/server-$m" ]; then
               mkdir -p "$d/$m"
