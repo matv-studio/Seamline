@@ -162,6 +162,12 @@ pub fn put(root: &Path, q: &StackPut) -> Result<String, ApiErr> {
     let rel = checked(&q.path)?;
     let _g = lock();
     let full = root.join(&rel);
+    // Changed on the server's machine and not taken back yet: never written over.
+    if let Ok(b) = std::fs::read(&full)
+        && read_written(root).get(&q.path) != Some(&hex(&sha256(&b)))
+    {
+        return Err(ApiErr::bad("Changed on the server's machine."));
+    }
     if let Some(d) = full.parent() {
         std::fs::create_dir_all(d).map_err(|e| ApiErr::bad(&e.to_string()))?;
     }
@@ -306,6 +312,14 @@ mod tests {
         assert_ne!(
             i.files[0].written.as_deref(),
             Some(i.files[0].hash.as_str())
+        );
+        let over = StackPut {
+            path: "Projets/Brief.md".into(),
+            data: b"# Brief, from an app".to_vec(),
+        };
+        assert!(
+            put(&root, &over).is_err(),
+            "never written over before taken"
         );
         let q = StackGet {
             path: "Projets/Brief.md".into(),

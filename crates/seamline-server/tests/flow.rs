@@ -1746,6 +1746,61 @@ fn backups_kept_by_the_server() {
     srv.stop();
 }
 
+/// 0.5.6 (Cleis D-303, S-15): the organization's Stack written by an app, changed on the
+/// server's machine, taken back once, then removed.
+#[test]
+fn stack_kept_by_the_server() {
+    use seamline_proto::org::{StackEntry, StackFile, StackGet, StackIndex, StackPut, StackRemove};
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let srv = Server::start(dir.clone());
+    let mut lea = join(&srv.addr, &code, "Lea Martin", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let put = StackPut {
+        path: "Projets/Brief.md".into(),
+        data: b"# Brief".to_vec(),
+    };
+    let e: StackEntry = lea.client.call("/v1/stack/put", &put).unwrap();
+    let file = dir.join("Stack").join("Projets").join("Brief.md");
+    assert_eq!(std::fs::read(&file).unwrap(), b"# Brief");
+    let bad = StackPut {
+        path: "../server.db".into(),
+        data: vec![],
+    };
+    assert!(
+        lea.client
+            .call::<_, StackEntry>("/v1/stack/put", &bad)
+            .is_err()
+    );
+    std::fs::write(&file, "# Brief, changed here").unwrap();
+    let i: StackIndex = lea.client.get("/v1/stack/index").unwrap();
+    assert_eq!(i.files.len(), 1);
+    assert_eq!(i.files[0].written.as_deref(), Some(e.hash.as_str()));
+    assert_ne!(i.files[0].hash, e.hash);
+    let q = StackGet {
+        path: "Projets/Brief.md".into(),
+        take: true,
+    };
+    let f: StackFile = lea.client.call("/v1/stack/get", &q).unwrap();
+    assert!(f.taken);
+    assert_eq!(f.data, b"# Brief, changed here");
+    let again: StackFile = lea.client.call("/v1/stack/get", &q).unwrap();
+    assert!(!again.taken);
+    let gone: bool = lea
+        .client
+        .call(
+            "/v1/stack/remove",
+            &StackRemove {
+                path: "Projets/Brief.md".into(),
+                hash: f.hash,
+            },
+        )
+        .unwrap();
+    assert!(gone);
+    assert!(!file.exists());
+    srv.stop();
+}
+
 /// 0.5.5 (Cleis D-300): the move noted by the new place, the machine's folders, the data
 /// folder moved on the same machine, and the copies of the local network only.
 #[test]

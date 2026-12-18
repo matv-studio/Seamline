@@ -95,7 +95,10 @@ pub fn router(app: Arc<App>) -> Router {
         // 0.5.6 (Cleis D-303): the organization's Stack as files on the server.
         .route("/v1/stack/index", get(crate::stack::index))
         .route("/v1/stack/get", post(crate::stack::get_file))
-        .route("/v1/stack/put", post(crate::stack::put_file))
+        .route(
+            "/v1/stack/put",
+            post(crate::stack::put_file).layer(DefaultBodyLimit::max(160 * 1024 * 1024)),
+        )
         .route("/v1/stack/remove", post(crate::stack::remove_file))
         .route("/v1/storage", get(crate::storage::view))
         .route("/v1/storage/backup", post(crate::storage::back_up_now))
