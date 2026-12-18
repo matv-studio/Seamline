@@ -58,7 +58,7 @@ missing = []
 written = {}
 for i in sorted(seen, key=lambda i: (pkgs[i]["name"], pkgs[i]["version"])):
     p = pkgs[i]
-    if p["source"] is None:  # Cleis's own crates
+    if i in meta["workspace_members"]:  # Seamline's own crates (vendor/sspi is not one)
         continue
     folder = pathlib.Path(p["manifest_path"]).parent
     def licences(d):

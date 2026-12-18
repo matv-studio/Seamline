@@ -5,6 +5,8 @@ Retours de Cleis 0.5.3 : déplacement gardé par la nouvelle place (`/v1/moved-i
 données changé sur la même machine (`/v1/storage/relocate`, pointeur, dossiers de la machine),
 copies vers un NAS local (SMB, WebDAV `http://` privé). Essayé contre un vrai Samba et un vrai
 WebDAV (essais `#[ignore]`). Étiquette à poser quand l'utilisateur valide ; Cleis suit.
+CI du 18/12 : `vendor/sspi` (S-14, RUSTSEC-2023-0071) ; dossier visé comparé à l'ancien même
+s'il n'existe pas encore (Windows, `\\?\`). Cleis : `[patch.crates-io] sspi` vers ce dépôt.
 Ensuite : Stack de l'organisation écrit et relu par le serveur.
 
 ## 17/12/2026 — 0.5.4 en préparation (S-13)

@@ -103,11 +103,30 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Whether `to` can take the data of `from`: an absolute folder, not inside it nor holding it,
 /// empty or not there yet.
+/// `p` with its nearest existing ancestor made canonical and the missing part added back, so that
+/// a folder still to make compares with an existing one in the same spelling (`\\?\D:\…` on
+/// Windows, links resolved elsewhere).
+fn canon(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = p;
+    loop {
+        if let Ok(c) = std::fs::canonicalize(at) {
+            return rest.iter().rev().fold(c, |acc, part| acc.join(part));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                at = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
 pub fn check_target(from: &Path, to: &Path) -> Result<(), String> {
     if !to.is_absolute() {
         return Err("Choose a full folder path on the server".into());
     }
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let (f, t) = (canon(from), canon(to));
     if t.starts_with(&f) || f.starts_with(&t) {
         return Err("Choose a folder outside the current data folder".into());

@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# vendor/sspi: sspi 0.23.1 (MIT OR Apache-2.0), pinned exactly by smb 0.13, taken with rsa 0.10
+# and picky 7.0.1 instead of their release candidates (RUSTSEC-2023-0071); see THIRD_PARTY.md.
+exclude = ["vendor/sspi"]
 
 [workspace.package]
 # S-01: Seamline goes on from the server's last version inside Cleis (0.4.6), so that no
@@ -56,3 +59,6 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[patch.crates-io]
+sspi = { path = "vendor/sspi" }

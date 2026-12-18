@@ -150,6 +150,12 @@ Retours de l'utilisateur sur Cleis 0.5.3 (serveur Windows, organisation venue du
   (`seamline_net::is_private_host`, `Client::request_plain` ; essayé contre un vrai serveur
   WebDAV), WebDAV en `https://` avec le certificat épinglé à la première connexion (déjà là).
   Un partage SMB ou une adresse `http://` hors du réseau local est refusé.
+- `smb` 0.13 fixe `sspi =0.23.1`, qui fixe `rsa =0.10.0-rc.18` (RUSTSEC-2023-0071, attaque
+  Marvin) et faisait redescendre `russh` à 0.65.1 : `sspi` 0.23.1 est copié dans `vendor/sspi`
+  (seul son `Cargo.toml` change : `rsa` 0.10, `picky` 7.0.1) et pris par `[patch.crates-io]`.
+  Une appli qui dépend de `seamline-server` (Cleis) pose le même `[patch]` vers ce dossier de
+  l'étiquette (un `[patch]` ne suit pas les dépendances). À retirer quand `smb` prendra `sspi`
+  0.24.
 - Essais : `data_folder_moved_and_local_copies` (flow), `relocate::tests`, et deux essais
   `#[ignore]` contre un serveur de la machine (`SEAMLINE_SMB_TEST`, `SEAMLINE_DAV_TEST`).
 - En suspens : arbre lisible du Stack de l'organisation écrit et relu par le serveur (étape 3

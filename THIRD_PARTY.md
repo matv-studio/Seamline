@@ -21,6 +21,10 @@ archive carries `THIRD_PARTY_LICENSES.txt` (the licence files of each crate buil
 | `zip`, `flate2` | the server's own update read from a version's archive | MIT / MIT OR Apache-2.0 |
 | `if-addrs` | the server's own addresses | MIT OR BSD-3-Clause |
 | Mullvad `windows-service` (Windows) | server as a Windows service | MIT OR Apache-2.0 |
+| `russh` | SFTP copies | Apache-2.0 |
+| `smb` (smb-rs) | copies to a network folder (SMB) | MIT |
+| Devolutions `sspi` 0.23.1, copied in `vendor/sspi` | NTLM sign-in of `smb`; the copy only changes its `Cargo.toml` (rsa 0.10, picky 7.0.1 in place of their release candidates, RUSTSEC-2023-0071) and leaves out its examples and tests | MIT OR Apache-2.0 |
+| `fs4` | free space of a disk | MIT OR Apache-2.0 |
 
 ## QNAP QDK (build tool)
 
