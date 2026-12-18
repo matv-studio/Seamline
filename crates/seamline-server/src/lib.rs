@@ -16,6 +16,7 @@ pub mod local;
 pub mod oidc;
 pub mod relocate;
 pub mod selfupdate;
+pub mod stack;
 pub mod storage;
 pub mod tls;
 

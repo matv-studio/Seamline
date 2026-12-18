@@ -1924,6 +1924,63 @@ pub struct StackPlace {
     pub bytes: u64,
 }
 
+/// 0.5.6 (Cleis D-303): the organization's Stack, kept as files by its server. One file of it:
+/// its path (with `/`, under the Stack folder), its SHA-256 now, its size, and the SHA-256 an app
+/// last wrote there (`None`: put there by hand); `hash != written`: changed on the server's
+/// machine since.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StackEntry {
+    pub path: String,
+    pub hash: String,
+    pub size: u64,
+    pub written: Option<String>,
+}
+
+/// `GET /v1/stack/index`: every file of the Stack folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StackIndex {
+    pub files: Vec<StackEntry>,
+}
+
+/// `POST /v1/stack/put`: a file written there (made or replaced) by an app.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StackPut {
+    pub path: String,
+    #[serde(with = "b64")]
+    pub data: Vec<u8>,
+}
+
+/// `POST /v1/stack/get`: a file read; `take`: its change on the server's machine is taken by
+/// this app (one app merges it), the file then counts as written as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StackGet {
+    pub path: String,
+    pub take: bool,
+}
+
+/// The answer of `/v1/stack/get`; `taken`: false when another app took the change first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StackFile {
+    pub path: String,
+    pub hash: String,
+    #[serde(with = "b64")]
+    pub data: Vec<u8>,
+    pub taken: bool,
+}
+
+/// `POST /v1/stack/remove`: a file removed, only while it is still `hash`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StackRemove {
+    pub path: String,
+    pub hash: String,
+}
+
 /// 0.5.5 (Cleis D-300): `GET /v1/storage/folders?at=` (Super Admin): the disks of the server's
 /// machine and the folders of one of them, to choose where its data goes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

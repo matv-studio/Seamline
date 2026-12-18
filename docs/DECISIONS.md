@@ -162,3 +162,23 @@ Retours de l'utilisateur sur Cleis 0.5.3 (serveur Windows, organisation venue du
   de D-296 de Cleis, choix de l'utilisateur : le serveur, dossiers Readable non chiffrés de bout
   en bout).
 
+## S-15 — Le Stack de l'organisation tenu en fichiers par le serveur (18/12/2026, Cleis D-303)
+
+- Demande : l'étape 3 de D-296 / D-300 de Cleis (« le serveur, espaces lisibles ») n'était pas
+  faite ; Cleis avait déjà retiré le dossier de l'organisation des ordinateurs (D-300), les
+  dossiers Readable n'existaient plus en fichiers nulle part.
+- Acté : le dossier `Stack` du dossier de données tient l'arbre lisible. Les applis des membres
+  l'écrivent (`/v1/stack/put`, en clair dans TLS : les dossiers Readable ne sont plus chiffrés de
+  bout en bout, choix de l'utilisateur) et reprennent ce qui a été changé sur la machine du
+  serveur (`/v1/stack/index`, `/v1/stack/get` avec `take` : une seule appli prend une
+  modification, sinon deux applis la fusionneraient deux fois dans la page). `.seamline/
+  written.json` garde le SHA-256 écrit par une appli ; un fichier qui en diffère a changé sur
+  le serveur. Les dossiers Encrypted n'y vont jamais.
+- Pourquoi pas la clé des espaces donnée au serveur : le serveur aurait lu aussi les éléments
+  Encrypted des mêmes espaces (la protection est par élément, pas par espace), et la lecture
+  des pages (Loro, Markdown, CSV) aurait dû sortir de Cleis. Ce qui change pour l'utilisateur :
+  une modification faite dans le dossier du serveur entre dans les pages dès qu'une appli d'un
+  membre est ouverte (pas avant).
+- En suspens : un fichier posé à la main dans le dossier du serveur (sans page) n'est pas encore
+  pris dans la Library.
+

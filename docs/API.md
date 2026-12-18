@@ -8,6 +8,13 @@ son étiquette. Détails et raisons : `docs/DECISIONS.md`.
 
 Comme v0.5.5, qui n'a jamais été publiée (son étiquette est sur `35cf73d`, avant `Storage.stack`) ; les applis prennent l'étiquette v0.5.6.
 
+| Quoi | Changement | Ce que l'appli fait |
+| --- | --- | --- |
+| `GET /v1/stack/index` | Nouvelle lecture (droit `Fill`) : `{files: [{path, hash, size, written}]}`, chaque fichier du dossier `Stack` du serveur ; `written` : le SHA-256 qu'une appli y a écrit (absent : posé à la main) ; `hash != written` : changé sur la machine du serveur (S-15) | Cleis 0.5.4 : tour du Stack de l'organisation. |
+| `POST /v1/stack/put` | Nouvelle écriture (droit `Edit`) `{path, data}` : fichier écrit (chemin en `/`, sans `..` ni nom caché) | Écrire les dossiers Readable. |
+| `POST /v1/stack/get` | `{path, take}` → `{path, hash, data, taken}` ; `take` : la modification est prise par cette appli seule (`taken` faux si une autre l'a prise) | Reprendre une page, un tableau ou un fichier changé sur le serveur. |
+| `POST /v1/stack/remove` | `{path, hash}` → vrai si retiré ; refusé (faux) si le fichier a changé depuis | Retirer ce qui n'est plus dans le Stack. |
+
 ## v0.5.5 (18/12/2026)
 
 | Quoi | Changement | Ce que l'appli fait |

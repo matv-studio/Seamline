@@ -92,6 +92,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/sending/test", post(test_sending))
         .route("/v1/backup", get(backup))
         .route("/v1/pieces", post(pieces))
+        // 0.5.6 (Cleis D-303): the organization's Stack as files on the server.
+        .route("/v1/stack/index", get(crate::stack::index))
+        .route("/v1/stack/get", post(crate::stack::get_file))
+        .route("/v1/stack/put", post(crate::stack::put_file))
+        .route("/v1/stack/remove", post(crate::stack::remove_file))
         .route("/v1/storage", get(crate::storage::view))
         .route("/v1/storage/backup", post(crate::storage::back_up_now))
         .route("/v1/storage/file", get(crate::storage::file))
@@ -139,6 +144,8 @@ fn reads_only(path: &str) -> bool {
             | "/v1/backup"
             | "/v1/pieces"
             | "/v1/storage"
+            | "/v1/stack/index"
+            | "/v1/stack/get"
             | "/v1/storage/file"
             | "/v1/storage/folders"
             | "/v1/sending/test"
