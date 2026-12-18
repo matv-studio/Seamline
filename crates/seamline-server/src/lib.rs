@@ -193,6 +193,8 @@ impl From<rusqlite::Error> for ApiErr {
 
 /// D-181: where the organization went (`meta`), set by `/v1/move-out`.
 pub const MOVED_TO: &str = "moved_to";
+/// Since when this place holds the organization (seconds since 1970).
+pub const HERE_SINCE: &str = "here_since";
 
 impl IntoResponse for ApiErr {
     fn into_response(self) -> Response {
@@ -373,6 +375,17 @@ impl App {
                 .ok_or_else(|| ServerError::Setup("no certificate".into()))?,
         );
         let moved = db::meta_get(&conn, MOVED_TO)?.and_then(|b| String::from_utf8(b).ok());
+        // 0.5.5 (Cleis D-300): since when this place holds the organization. Written by
+        // `restore`; for a server that already ran, the file's own date (on Windows, the copy
+        // made when the organization was moved here).
+        if db::meta_json::<i64>(&conn, HERE_SINCE).is_none() {
+            let born = std::fs::metadata(&path)
+                .and_then(|m| m.created().or_else(|_| m.modified()))
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(now, |d| d.as_secs() as i64);
+            db::meta_set_json(&conn, HERE_SINCE, &born)?;
+        }
         Ok(Arc::new(App {
             moved: Mutex::new(moved),
             changes: tokio::sync::watch::channel(0).0,

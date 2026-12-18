@@ -387,6 +387,7 @@ fn restore(data: &Path, file: &Path) -> Result<(), ServerError> {
     {
         let conn = rusqlite::Connection::open(&path)?;
         db::meta_del(&conn, seamline_server::MOVED_TO)?;
+        db::meta_set_json(&conn, seamline_server::HERE_SINCE, &seamline_proto::now())?;
     }
     println!("Restored. Start the server again.");
     Ok(())

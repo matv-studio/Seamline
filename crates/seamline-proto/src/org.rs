@@ -1151,6 +1151,10 @@ pub struct State {
     /// who has followed is read from the members' sign-ins since `at` (mockup 90).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_in: Option<MovedIn>,
+    /// 0.5.5, Admins: since when this place holds the organization (seconds since 1970): the
+    /// date of a move made before the new place kept it (`moved_in`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub here_since: Option<i64>,
 }
 
 /// 0.5.5: a move kept by the new place (`POST /v1/moved-in`, Super Admin), so that every Super
@@ -1162,7 +1166,7 @@ pub struct MovedIn {
     pub from: String,
     /// When the members were sent here (seconds since 1970).
     pub at: i64,
-    /// The old place's last day (days since 1970).
+    /// The old place's last day (days since 1970); 0 when not known (a move made before 0.5.5).
     pub until: i64,
 }
 

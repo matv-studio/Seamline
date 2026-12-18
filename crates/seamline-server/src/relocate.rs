@@ -190,9 +190,7 @@ pub fn copy_to(app: &App, to: &Path) -> Result<Vec<String>, String> {
 
 fn super_only(app: &App, caller: &Caller) -> Result<(), ApiErr> {
     if !caller.role.is_super() {
-        return Err(ApiErr::forbidden(
-            "Only a Super Admin moves the server's data.",
-        ));
+        return Err(ApiErr::forbidden("Only an Admin moves the server's data."));
     }
     if !app.prefix.is_empty() {
         return Err(ApiErr::bad(

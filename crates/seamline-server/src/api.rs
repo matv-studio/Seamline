@@ -2302,6 +2302,11 @@ async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<seamline_prot
         } else {
             None
         },
+        here_since: if caller.role.is_super() {
+            db::meta_json(&conn, crate::HERE_SINCE)
+        } else {
+            None
+        },
     }))
 }
 

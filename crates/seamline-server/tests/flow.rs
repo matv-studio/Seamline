@@ -1766,6 +1766,9 @@ fn data_folder_moved_and_local_copies() {
     let _: MovedIn = lea.client.call("/v1/moved-in", &m).unwrap();
     let st: seamline_proto::org::State = lea.client.get("/v1/state").unwrap();
     assert_eq!(st.moved_in, Some(m));
+    // Since when this place holds the organization: the file's date, now or a moment ago.
+    let since = st.here_since.expect("here_since");
+    assert!((seamline_proto::now() - since).abs() < 600, "{since}");
     // The machine's folders: a folder made, renamed, removed.
     let other = tempdir();
     let f: Folders = lea
