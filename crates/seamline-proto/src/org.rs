@@ -1147,6 +1147,23 @@ pub struct State {
     /// (it is in the folder anyway). A server never sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_secret: Option<AccessSecret>,
+    /// 0.5.5 (Cleis D-300), Super Admins: the organization came here from another place;
+    /// who has followed is read from the members' sign-ins since `at` (mockup 90).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_in: Option<MovedIn>,
+}
+
+/// 0.5.5: a move kept by the new place (`POST /v1/moved-in`, Super Admin), so that every Super
+/// Admin, on any computer, sees who has followed until the old place's last day.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MovedIn {
+    /// The old place's address.
+    pub from: String,
+    /// When the members were sent here (seconds since 1970).
+    pub at: i64,
+    /// The old place's last day (days since 1970).
+    pub until: i64,
 }
 
 /// A record as stored on the server: the same sealed row as in the vault file.
@@ -1880,6 +1897,62 @@ pub struct Storage {
     /// Newest first: on the server, then those seen at each copy at its last run.
     pub backups: Vec<BackupFile>,
     pub copies: Vec<CopyView>,
+    /// 0.5.5: the data folder being moved there (`POST /v1/storage/relocate`); the server
+    /// starts again from it once the copy is done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relocating: Option<String>,
+    /// 0.5.5: the last move of the data folder that failed, and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relocate_error: Option<String>,
+}
+
+/// 0.5.5 (Cleis D-300): `GET /v1/storage/folders?at=` (Super Admin): the disks of the server's
+/// machine and the folders of one of them, to choose where its data goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Folders {
+    /// The folder listed (empty: only the disks).
+    pub at: String,
+    pub disks: Vec<DiskView>,
+    pub folders: Vec<FolderEntry>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiskView {
+    /// As people know it (`E:`, `DATA`, `/share/CACHEDEV1_DATA`).
+    pub name: String,
+    /// Where it starts (`E:\`, `/mnt/data`).
+    pub mount: String,
+    pub free: u64,
+    pub total: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FolderEntry {
+    pub name: String,
+    /// Nothing in it.
+    pub empty: bool,
+}
+
+/// 0.5.5: `POST /v1/storage/folders` (Super Admin): a folder made (neither field), renamed, or
+/// removed (only when empty).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FolderChange {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rename_to: Option<String>,
+    pub remove: bool,
+}
+
+/// 0.5.5: `POST /v1/storage/relocate` (Super Admin): the data folder moved to `to`, on the same
+/// machine; the server is not moved and keeps its address.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Relocate {
+    pub to: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1917,13 +1990,15 @@ pub struct CopyView {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CopySpec {
-    /// `sftp` or `webdav`.
+    /// `sftp`, `webdav` or (0.5.5) `smb`.
     pub kind: String,
-    /// SFTP: host name or address; WebDAV: the folder's `https://` address.
+    /// SFTP and SMB: host name or address; WebDAV: the folder's address, `https://` (the
+    /// certificate pinned at the first sight) or, 0.5.5, `http://` on a private address only.
     pub host: String,
     pub port: u16,
+    /// SMB: `DOMAIN\user` or `user`.
     pub user: String,
-    /// SFTP: the folder on the machine.
+    /// SFTP: the folder on the machine; SMB: the share, then its folders (`Backups/Cleis`).
     pub path: String,
     pub password: String,
     /// SFTP: a private key (OpenSSH), used before the password.

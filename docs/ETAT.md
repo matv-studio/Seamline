@@ -1,5 +1,12 @@
 # Seamline — état
 
+## 18/12/2026 — 0.5.5 en préparation (S-14)
+Retours de Cleis 0.5.3 : déplacement gardé par la nouvelle place (`/v1/moved-in`), dossier des
+données changé sur la même machine (`/v1/storage/relocate`, pointeur, dossiers de la machine),
+copies vers un NAS local (SMB, WebDAV `http://` privé). Essayé contre un vrai Samba et un vrai
+WebDAV (essais `#[ignore]`). Étiquette à poser quand l'utilisateur valide ; Cleis suit.
+Ensuite : Stack de l'organisation écrit et relu par le serveur.
+
 ## 17/12/2026 — 0.5.4 en préparation (S-13)
 L'organisation sur son serveur seulement (Cleis maquette 91, option A) : `Pull.lazy_blobs` et
 `/v1/pieces`, `/v1/storage*` (dossier et taille des données, sauvegardes du serveur, Back up

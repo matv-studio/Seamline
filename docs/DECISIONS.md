@@ -124,3 +124,35 @@ ceux de l'envoi (D-187) ; jamais renvoyés. Les fichiers : `Pull.lazy_blobs` et 
 (ancienne façon). Historique d'une copie : ce qu'elle tenait à son dernier passage (en mémoire).
 En suspens : copies de OneDrive / Google faites sans rien garder sur l'ordinateur (côté appli).
 
+## S-14 — Données déplacées sur la même machine, copies du réseau local, déplacement gardé (18/12/2026, Cleis D-300)
+
+Retours de l'utilisateur sur Cleis 0.5.3 (serveur Windows, organisation venue du NAS) :
+- **Déplacement gardé par le nouveau serveur** : `POST /v1/moved-in {from, at, until}` (Super
+  Admin), gardé dans `meta moved_in`, rendu aux Super Admins dans `State.moved_in`. Pourquoi :
+  la carte « qui a suivi » (maquette 90 de Cleis) ne vivait que dans le coffre du Super Admin
+  qui avait basculé, et seulement depuis Cleis 0.5.3.
+- **Dossier des données changé sur la même machine** : `POST /v1/storage/relocate {to}` (Super
+  Admin, organisation propre du serveur seulement, pas d'organisation hébergée) : le serveur
+  vérifie (chemin complet, vide, ni dedans ni au-dessus), refuse toute écriture pendant la copie
+  (`503 relocating`), copie tout (la base par `VACUUM INTO`), laisse un pointeur
+  `seamline-data-moved.json` dans l'ancien dossier puis redémarre (Unix : `exec` ; Windows :
+  le service). Le service nomme toujours l'ancien dossier : `--data` suit le pointeur (`relocate::follow`),
+  et ce qui a été copié est effacé de l'ancien dossier au premier démarrage depuis le nouveau
+  (`relocate::tidy`). Pourquoi pas réécrire le service : un seul mécanisme pour Windows,
+  systemd, launchd, le QNAP et Docker. Échec : la copie partielle est retirée, l'erreur rendue
+  par `Storage.relocate_error`. Dossiers de la machine pour le dialogue de l'appli (maquette 61
+  de Cleis) : `GET /v1/storage/folders?at=`, `POST /v1/storage/folders` (faire, renommer, retirer
+  un dossier vide). Chemin affiché sans le préfixe `\\?\` de Windows (`relocate::shown`).
+- **Copies vers un NAS du réseau local**, les trois voies choisies par l'utilisateur :
+  `smb` (partage réseau par le client Rust `smb`, sans monter le partage : même chose sous
+  Windows, Linux, le QNAP et le Mac ; écrit sous un nom `.part` puis renommé ; essayé contre un
+  vrai Samba), WebDAV en `http://` pour une adresse privée seulement
+  (`seamline_net::is_private_host`, `Client::request_plain` ; essayé contre un vrai serveur
+  WebDAV), WebDAV en `https://` avec le certificat épinglé à la première connexion (déjà là).
+  Un partage SMB ou une adresse `http://` hors du réseau local est refusé.
+- Essais : `data_folder_moved_and_local_copies` (flow), `relocate::tests`, et deux essais
+  `#[ignore]` contre un serveur de la machine (`SEAMLINE_SMB_TEST`, `SEAMLINE_DAV_TEST`).
+- En suspens : arbre lisible du Stack de l'organisation écrit et relu par le serveur (étape 3
+  de D-296 de Cleis, choix de l'utilisateur : le serveur, dossiers Readable non chiffrés de bout
+  en bout).
+

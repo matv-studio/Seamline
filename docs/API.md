@@ -4,6 +4,18 @@ Ce que chaque version change pour Cleis, Reelin et les applis à venir : routes,
 Règle (S-03) : ajout seulement, `#[serde(default)]`, jamais de renommage ; une appli suit en changeant
 son étiquette. Détails et raisons : `docs/DECISIONS.md`.
 
+## v0.5.5 (18/12/2026)
+
+| Quoi | Changement | Ce que l'appli fait |
+| --- | --- | --- |
+| `POST /v1/moved-in` | Nouvelle écriture (Super Admin) `MovedIn {from, at, until}` : le déplacement gardé par la nouvelle place (S-14) | Après `/v1/move-out` sur l'ancienne place, l'envoyer à la nouvelle. |
+| `State.moved_in` | `Option<MovedIn>`, donné aux Super Admins | Carte « Move in progress » tirée du serveur ; `State` reçoit un champ : ajouter `moved_in: None` aux constructions. |
+| `POST /v1/storage/relocate` | Nouvelle écriture (Super Admin) `Relocate {to}` : le dossier des données copié vers `to` sur la même machine, puis le serveur redémarre depuis lui ; les écritures répondent `503 relocating` pendant la copie | « Move… » d'Organization's data. Suivre `GET /v1/storage` : `relocating` puis, après le redémarrage, `data_dir` nouveau ; `relocate_error` si la copie a échoué. |
+| `GET` / `POST /v1/storage/folders` | Disques et dossiers de la machine du serveur (`Folders`, `DiskView`, `FolderEntry`), faire / renommer / retirer un dossier vide (`FolderChange`), Super Admin | Dialogue des disques et dossiers (maquette 61). |
+| `Storage` | `relocating`, `relocate_error` ; `data_dir` et `backups_dir` sans préfixe `\\?\` | `Storage` reçoit deux champs : `..Default::default()` dans les constructions. |
+| `CopySpec` | `kind` `smb` (hôte, `path` = partage puis dossiers, compte du NAS) ; WebDAV en `http://` pour une adresse privée seulement | Copies vers un NAS du réseau local. Refus `bad_request` hors du réseau local. |
+| `seamline-net` | `is_private_host`, `Client::request_plain` (HTTP simple, adresses privées seulement) | Place NAS de l'appli en `http://` local. |
+
 ## v0.5.4 (17/12/2026)
 
 | Quoi | Changement | Ce que l'appli fait |

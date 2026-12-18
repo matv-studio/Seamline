@@ -35,6 +35,11 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "crypt
 if-addrs = "0.15"
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
 russh-sftp = "2"
+# 0.5.5 (Cleis D-300): copies to a network share of the local network (a NAS over SMB).
+smb = { version = "0.13", default-features = false, features = ["async", "sign", "encrypt"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# 0.5.5: free and total space of the disks offered for the data folder.
+fs4 = "1"
 seamline-net.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -42,6 +47,7 @@ windows-service = "0.8"
 
 [dev-dependencies]
 seamline-net.workspace = true
+tempfile = "3"
 
 [lints]
 workspace = true

@@ -1746,6 +1746,145 @@ fn backups_kept_by_the_server() {
     srv.stop();
 }
 
+/// 0.5.5 (Cleis D-300): the move noted by the new place, the machine's folders, the data
+/// folder moved on the same machine, and the copies of the local network only.
+#[test]
+fn data_folder_moved_and_local_copies() {
+    use seamline_proto::org::{FolderChange, Folders, MovedIn, Relocate};
+    seamline_server::relocate::hold_restart();
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let srv = Server::start(dir.clone());
+    let mut lea = join(&srv.addr, &code, "Lea Martin", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    // The move, kept here: given back to a Super Admin with the state.
+    let m = MovedIn {
+        from: "192.168.5.20:8443".into(),
+        at: 1_797_500_000,
+        until: 20_810,
+    };
+    let _: MovedIn = lea.client.call("/v1/moved-in", &m).unwrap();
+    let st: seamline_proto::org::State = lea.client.get("/v1/state").unwrap();
+    assert_eq!(st.moved_in, Some(m));
+    // The machine's folders: a folder made, renamed, removed.
+    let other = tempdir();
+    let f: Folders = lea
+        .client
+        .get(&format!(
+            "/v1/storage/folders?at={}",
+            other.display().to_string().replace(' ', "%20")
+        ))
+        .unwrap();
+    assert!(f.folders.is_empty());
+    let made = other.join("Cleis data");
+    let f: Folders = lea
+        .client
+        .call(
+            "/v1/storage/folders",
+            &FolderChange {
+                path: made.display().to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(f.folders.len(), 1);
+    assert!(f.folders[0].empty);
+    let f: Folders = lea
+        .client
+        .call(
+            "/v1/storage/folders",
+            &FolderChange {
+                path: made.display().to_string(),
+                rename_to: Some("Data".into()),
+                remove: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(f.folders[0].name, "Data");
+    // Not inside the data folder, not a folder that holds things.
+    for to in [dir.join("inside"), dir.parent().unwrap().to_path_buf()] {
+        let r = lea.client.call::<_, Storage>(
+            "/v1/storage/relocate",
+            &Relocate {
+                to: to.display().to_string(),
+            },
+        );
+        assert!(r.is_err(), "{}", to.display());
+    }
+    let new = other.join("Data");
+    let st: Storage = lea
+        .client
+        .call(
+            "/v1/storage/relocate",
+            &Relocate {
+                to: new.display().to_string(),
+            },
+        )
+        .unwrap();
+    assert!(st.relocating.is_some());
+    for _ in 0..100 {
+        let st: Storage = lea.client.get("/v1/storage").unwrap();
+        if st.relocating.is_none() {
+            assert_eq!(st.relocate_error, None);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(new.join(seamline_server::DB_FILE).exists());
+    assert_eq!(seamline_server::relocate::follow(&dir), new);
+    // The copy opens as a server of its own, with the organization in it.
+    let app = App::open(&new).unwrap();
+    assert!(
+        app.db
+            .lock()
+            .unwrap()
+            .query_row("SELECT count(*) FROM members", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+            >= 1
+    );
+    // Copies: plain HTTP and network shares only on the local network.
+    for spec in [
+        CopySpec {
+            kind: "webdav".into(),
+            host: "http://nas.example-studio.com/Backups".into(),
+            user: "backup".into(),
+            password: "x".into(),
+            ..Default::default()
+        },
+        CopySpec {
+            kind: "smb".into(),
+            host: "files.example-studio.com".into(),
+            path: "Backups/Cleis".into(),
+            user: "backup".into(),
+            password: "x".into(),
+            ..Default::default()
+        },
+        CopySpec {
+            kind: "smb".into(),
+            host: "127.0.0.1".into(),
+            path: "".into(),
+            ..Default::default()
+        },
+        CopySpec {
+            kind: "webdav".into(),
+            host: "http://127.0.0.1:1/Backups".into(),
+            ..Default::default()
+        },
+    ] {
+        let r = lea.client.call::<_, Storage>(
+            "/v1/storage/copies",
+            &CopyChange {
+                spec: Some(spec.clone()),
+                ..Default::default()
+            },
+        );
+        assert!(r.is_err(), "{spec:?}");
+    }
+    let st: Storage = lea.client.get("/v1/storage").unwrap();
+    assert!(st.copies.is_empty());
+    srv.stop();
+}
+
 /// D-163: my calendar published as a link, read without a session by its token only; another
 /// token, or none published, reads nothing.
 #[test]

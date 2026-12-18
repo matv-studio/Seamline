@@ -25,6 +25,8 @@ pub struct State {
     pub runs: HashMap<String, CopyRun>,
     /// Backups made by hand: by whom (file name → member's name).
     pub made_by: HashMap<String, String>,
+    /// 0.5.5: the last move of the data folder that failed, and why.
+    pub relocate_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -124,6 +126,11 @@ fn size_of(dir: &Path, skip: &Path) -> u64 {
 
 fn place_of(s: &CopySpec) -> String {
     match s.kind.as_str() {
+        "smb" => format!(
+            "\\\\{}\\{}",
+            s.host.trim_start_matches('\\'),
+            s.path.trim_matches(['/', '\\']).replace('/', "\\")
+        ),
         "sftp" => {
             let port = if s.port == 0 || s.port == 22 {
                 String::new()
@@ -173,10 +180,17 @@ pub fn storage_of(app: &App) -> Storage {
         });
     }
     backups.sort_by(|a, b| b.at.cmp(&a.at).then(a.copy.cmp(&b.copy)));
+    let relocating = app
+        .relocating
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     Storage {
-        data_dir: app.dir.display().to_string(),
+        data_dir: crate::relocate::shown(&app.dir),
         data_bytes: size_of(&app.dir, &dir),
-        backups_dir: dir.display().to_string(),
+        backups_dir: crate::relocate::shown(&dir),
+        relocating,
+        relocate_error: st.relocate_error.clone(),
         every_hours: cfg.backups.every_hours,
         keep: cfg.backups.keep,
         backups,
@@ -274,8 +288,10 @@ pub async fn copies(
 ) -> Res<Storage> {
     caller.can(Perm::Backups)?;
     if let Some(spec) = &c.spec {
-        if !matches!(spec.kind.as_str(), "sftp" | "webdav") {
-            return Err(ApiErr::bad("A copy goes to SFTP or to a WebDAV folder."));
+        if !matches!(spec.kind.as_str(), "sftp" | "webdav" | "smb") {
+            return Err(ApiErr::bad(
+                "A copy goes to SFTP, to a WebDAV folder or to a network share.",
+            ));
         }
         if spec.host.trim().is_empty() {
             return Err(ApiErr::bad("Where should the copies go?"));
@@ -288,6 +304,9 @@ pub async fn copies(
     {
         s.host_key = if s.kind == "sftp" {
             sftp::host_key(s).await
+        } else if s.kind == "smb" {
+            // Nothing to pin: the share and the account are checked by writing there.
+            smb_share::check(s).await.map(|()| String::new())
         } else {
             let x = s.clone();
             tokio::task::spawn_blocking(move || webdav::first_sight(&x))
@@ -352,6 +371,7 @@ pub async fn copy_out(app: Arc<App>, file: PathBuf) {
     for c in cfg.copies {
         let r = match c.spec.kind.as_str() {
             "sftp" => sftp::put(&c.spec, &file, keep).await,
+            "smb" => smb_share::put(&c.spec, &file, keep).await,
             _ => {
                 let (spec, f) = (c.spec.clone(), file.clone());
                 tokio::task::spawn_blocking(move || webdav::put(&spec, &f, keep))
@@ -534,27 +554,267 @@ mod sftp {
     }
 }
 
+mod smb_share {
+    //! 0.5.5 (Cleis D-300): a network share of the local network (a NAS over SMB 2/3), reached
+    //! with the account given, by the pure Rust client `smb` (no share mounted on the machine:
+    //! the same on Windows, Linux, a QNAP and a Mac).
+    use super::*;
+    use futures_util::StreamExt;
+    use smb::{
+        Client, ClientConfig, CreateDisposition, CreateOptions, DirAccessMask, Directory,
+        FileAccessMask, FileAttributes, FileCreateArgs, FileDirectoryInformation,
+        FileDispositionInformation, UncPath,
+    };
+    use std::str::FromStr;
+
+    /// `\\host\share` and the folders under it (`Backups\Cleis`).
+    fn place(s: &CopySpec) -> Result<(UncPath, Vec<String>), String> {
+        let host = s
+            .host
+            .trim()
+            .trim_start_matches('\\')
+            .trim_end_matches('\\');
+        if host.is_empty() {
+            return Err("Which machine holds the share?".into());
+        }
+        if !seamline_net::is_private_host(host) {
+            return Err("A network share is for a machine of the local network".into());
+        }
+        let mut parts = s
+            .path
+            .split(['/', '\\'])
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned);
+        let share = parts
+            .next()
+            .ok_or("Which share? (its name, then its folders)")?;
+        let unc = UncPath::from_str(&format!(r"\\{host}\{share}")).map_err(|e| e.to_string())?;
+        Ok((unc, parts.collect()))
+    }
+
+    async fn connect(s: &CopySpec) -> Result<(Client, UncPath, Vec<String>), String> {
+        let (unc, folders) = place(s)?;
+        let client = Client::new(ClientConfig::default());
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            client.share_connect(&unc, s.user.trim(), s.password.clone()),
+        )
+        .await
+        .map_err(|_| format!("{}: no answer", s.host))?
+        .map_err(|e| refused(&e.to_string()))?;
+        Ok((client, unc, folders))
+    }
+
+    fn refused(e: &str) -> String {
+        let l = e.to_ascii_lowercase();
+        if l.contains("logon") || l.contains("access") || l.contains("denied") {
+            "The share refused the user or the password".into()
+        } else {
+            e.to_owned()
+        }
+    }
+
+    /// The folders under the share made, one by one (already there: kept).
+    async fn make_folders(
+        client: &Client,
+        unc: &UncPath,
+        folders: &[String],
+    ) -> Result<String, String> {
+        let mut at = String::new();
+        for f in folders {
+            if !at.is_empty() {
+                at.push('\\');
+            }
+            at.push_str(f);
+            let args = FileCreateArgs::make_open_existing(
+                DirAccessMask::new().with_list_directory(true).into(),
+            )
+            .with_disposition(CreateDisposition::OpenIf)
+            .with_attributes(FileAttributes::new().with_directory(true))
+            .with_options(CreateOptions::new().with_directory_file(true));
+            let r = client
+                .create_file(&unc.clone().with_path(&at), &args)
+                .await
+                .map_err(|e| refused(&e.to_string()))?;
+            let _ = r.unwrap_dir().close().await;
+        }
+        Ok(at)
+    }
+
+    fn join(dir: &str, name: &str) -> String {
+        if dir.is_empty() {
+            name.to_owned()
+        } else {
+            format!(r"{dir}\{name}")
+        }
+    }
+
+    /// The share reached and written to (a small file made, then removed).
+    pub async fn check(s: &CopySpec) -> Result<(), String> {
+        let (client, unc, folders) = connect(s).await?;
+        let dir = make_folders(&client, &unc, &folders).await?;
+        let probe = join(&dir, ".seamline-check");
+        let f = client
+            .create_file(
+                &unc.clone().with_path(&probe),
+                &FileCreateArgs::make_overwrite(FileAttributes::new(), CreateOptions::new()),
+            )
+            .await
+            .map_err(|e| refused(&e.to_string()))?
+            .unwrap_file();
+        f.set_info(FileDispositionInformation {
+            delete_pending: true.into(),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let _ = f.close().await;
+        let _ = client.close().await;
+        Ok(())
+    }
+
+    /// The backup written there (by blocks), then the folder listed and the oldest removed
+    /// past `keep`.
+    pub async fn put(s: &CopySpec, file: &Path, keep: usize) -> Result<Vec<(String, u64)>, String> {
+        let name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("no file name")?
+            .to_owned();
+        let f = file.to_path_buf();
+        let bytes = tokio::task::spawn_blocking(move || std::fs::read(f))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let (client, unc, folders) = connect(s).await?;
+        let dir = make_folders(&client, &unc, &folders).await?;
+        // Written under a temporary name, renamed once whole: a cut copy never looks like a
+        // backup.
+        let part = join(&dir, &format!("{name}.part"));
+        let f = client
+            .create_file(
+                &unc.clone().with_path(&part),
+                &FileCreateArgs::make_overwrite(FileAttributes::new(), CreateOptions::new()),
+            )
+            .await
+            .map_err(|e| refused(&e.to_string()))?
+            .unwrap_file();
+        let mut at = 0usize;
+        while at < bytes.len() {
+            let end = (at + 512 * 1024).min(bytes.len());
+            let n = f
+                .write_block(&bytes[at..end], at as u64, None)
+                .await
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("The share took nothing".into());
+            }
+            at += n;
+        }
+        f.set_info(smb::FileRenameInformation {
+            replace_if_exists: true.into(),
+            root_directory: 0,
+            file_name: join(&dir, &name).as_str().into(),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let _ = f.close().await;
+        let mut files = listing(&client, &unc, &dir).await?;
+        files.sort_by(|a, b| b.0.cmp(&a.0));
+        for (old, _) in files.iter().skip(keep) {
+            if let Ok(r) = client
+                .create_file(
+                    &unc.clone().with_path(&join(&dir, old)),
+                    &FileCreateArgs::make_open_existing(FileAccessMask::new().with_delete(true)),
+                )
+                .await
+            {
+                let f = r.unwrap_file();
+                let _ = f
+                    .set_info(FileDispositionInformation {
+                        delete_pending: true.into(),
+                    })
+                    .await;
+                let _ = f.close().await;
+            }
+        }
+        files.truncate(keep);
+        let _ = client.close().await;
+        Ok(files)
+    }
+
+    async fn listing(
+        client: &Client,
+        unc: &UncPath,
+        dir: &str,
+    ) -> Result<Vec<(String, u64)>, String> {
+        let d = client
+            .create_file(
+                &unc.clone().with_path(dir),
+                &FileCreateArgs::make_list_dir(),
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .unwrap_dir();
+        let d = Arc::new(d);
+        let mut out = vec![];
+        {
+            let mut it = Directory::query::<FileDirectoryInformation>(&d, "*")
+                .await
+                .map_err(|e| e.to_string())?;
+            while let Some(e) = it.next().await {
+                let Ok(e) = e else { continue };
+                let n = e.file_name.to_string();
+                if is_backup(&n) {
+                    out.push((n, e.end_of_file));
+                }
+            }
+        }
+        let _ = d.close().await;
+        Ok(out)
+    }
+}
+
 mod webdav {
     //! Over `seamline-net` (the NAS's own certificate, pinned at the first connection), as
     //! Cleis's NAS place (`cleis-app/src/webdav.rs`).
     use super::*;
     use seamline_net::{Client, Trust};
 
-    fn split(url: &str) -> Result<(String, String), String> {
-        let rest = url
-            .trim()
-            .strip_prefix("https://")
-            .ok_or("The address starts with https://")?;
+    /// The address's `host:port`, its folder, and whether it is plain HTTP (0.5.5: a NAS of the
+    /// local network only).
+    fn split(url: &str) -> Result<(String, String, bool), String> {
+        let url = url.trim();
+        let (rest, plain) = if let Some(r) = url.strip_prefix("https://") {
+            (r, false)
+        } else if let Some(r) = url.strip_prefix("http://") {
+            (r, true)
+        } else {
+            return Err("The address starts with https:// or http://".into());
+        };
         let (host, path) = match rest.split_once('/') {
             Some((h, p)) => (h.to_owned(), format!("/{}", p.trim_end_matches('/'))),
             None => (rest.to_owned(), String::new()),
         };
-        let host = if host.contains(':') && !host.ends_with(']') {
+        let bare = if host.starts_with('[') {
+            host.split(']').next().unwrap_or("").trim_start_matches('[')
+        } else {
+            host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h)
+        };
+        if plain && !seamline_net::is_private_host(bare) {
+            return Err("http:// is only for a NAS of the local network: use https://".into());
+        }
+        let has_port = if host.starts_with('[') {
+            host.contains("]:")
+        } else {
+            host.contains(':')
+        };
+        let host = if has_port {
             host
         } else {
-            format!("{host}:443")
+            format!("{host}:{}", if plain { 80 } else { 443 })
         };
-        Ok((host, path))
+        Ok((host, path, plain))
     }
 
     fn encode(path: &str) -> String {
@@ -578,12 +838,13 @@ mod webdav {
         client: Client,
         base: String,
         auth: String,
+        plain: bool,
     }
 
     impl Dav {
         fn new(s: &CopySpec) -> Result<Self, String> {
             use data_encoding::{BASE64, HEXLOWER_PERMISSIVE};
-            let (host, base) = split(&s.host)?;
+            let (host, base, plain) = split(&s.host)?;
             let trust = match HEXLOWER_PERMISSIVE
                 .decode(s.host_key.as_bytes())
                 .ok()
@@ -597,6 +858,7 @@ mod webdav {
             Ok(Dav {
                 client,
                 base,
+                plain,
                 auth: format!(
                     "Basic {}",
                     BASE64.encode(format!("{}:{}", s.user, s.password).as_bytes())
@@ -614,10 +876,12 @@ mod webdav {
             let path = encode(&format!("{}/{}", self.base, file));
             let mut h = vec![("Authorization", self.auth.as_str())];
             h.extend_from_slice(extra);
-            let r = self
-                .client
-                .request(method, &path, &h, body)
-                .map_err(|e| e.to_string())?;
+            let r = if self.plain {
+                self.client.request_plain(method, &path, &h, body)
+            } else {
+                self.client.request(method, &path, &h, body)
+            }
+            .map_err(|e| e.to_string())?;
             match r.status {
                 401 | 403 => Err("The server refused the user or the password".into()),
                 _ => Ok(r),
@@ -625,16 +889,25 @@ mod webdav {
         }
     }
 
-    /// The certificate's SHA-256 (hex), kept at the first connection.
+    /// The certificate's SHA-256 (hex), kept at the first connection; over plain HTTP
+    /// nothing to keep (empty), the folder and the password checked all the same.
     pub fn first_sight(s: &CopySpec) -> Result<String, String> {
         let d = Dav::new(s)?;
         let r = d.call("PROPFIND", "", &[("Depth", "0")], None)?;
-        Ok(data_encoding::HEXLOWER.encode(&r.cert))
+        if !(200..300).contains(&r.status) && r.status != 404 {
+            return Err(format!("{}: {}", s.host, r.status));
+        }
+        Ok(if d.plain {
+            String::new()
+        } else {
+            data_encoding::HEXLOWER.encode(&r.cert)
+        })
     }
 
     /// PUT, then the folder listed (Depth 1) and the oldest removed past `keep`.
     pub fn put(s: &CopySpec, file: &Path, keep: usize) -> Result<Vec<(String, u64)>, String> {
-        if s.host_key.is_empty() {
+        let plain = split(&s.host)?.2;
+        if !plain && s.host_key.is_empty() {
             return Err("The server's certificate is not trusted yet".into());
         }
         let name = file
@@ -692,6 +965,78 @@ mod webdav {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Against a WebDAV folder over plain HTTP on this machine (never the network):
+    /// `SEAMLINE_DAV_TEST=http://127.0.0.1:8099/Backups,user,password cargo test -p
+    /// seamline-server a_backup_copied_over_plain_http -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_backup_copied_over_plain_http() {
+        let v = std::env::var("SEAMLINE_DAV_TEST").expect("SEAMLINE_DAV_TEST");
+        let p: Vec<&str> = v.split(',').collect();
+        let spec = CopySpec {
+            kind: "webdav".into(),
+            host: p[0].into(),
+            user: p[1].into(),
+            password: p[2].into(),
+            ..Default::default()
+        };
+        assert_eq!(webdav::first_sight(&spec).unwrap(), "");
+        let d = tempfile::tempdir().unwrap();
+        let mut kept = vec![];
+        for name in ["server-20261217-010000.db", "server-20261218-010000.db"] {
+            let f = d.path().join(name);
+            std::fs::write(&f, b"backup").unwrap();
+            kept = webdav::put(&spec, &f, 1).unwrap();
+        }
+        assert_eq!(kept, vec![("server-20261218-010000.db".to_owned(), 6)]);
+        let mut bad = spec.clone();
+        bad.password = "wrong".into();
+        assert!(webdav::first_sight(&bad).is_err());
+    }
+
+    /// Against a real share of the machine running the tests (never a service of the network):
+    /// `SEAMLINE_SMB_TEST=host,share/folder,user,password cargo test -p seamline-server
+    /// a_backup_copied_to_a_network_share -- --ignored`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn a_backup_copied_to_a_network_share() {
+        let v = std::env::var("SEAMLINE_SMB_TEST").expect("SEAMLINE_SMB_TEST");
+        let p: Vec<&str> = v.split(',').collect();
+        let spec = CopySpec {
+            kind: "smb".into(),
+            host: p[0].into(),
+            path: p[1].into(),
+            user: p[2].into(),
+            password: p[3].into(),
+            ..Default::default()
+        };
+        smb_share::check(&spec).await.unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut kept = vec![];
+        for (i, name) in [
+            "server-20261216-010000.db",
+            "server-20261217-010000.db",
+            "server-20261218-010000.db",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let f = d.path().join(name);
+            std::fs::write(&f, vec![i as u8; 700_000 + i]).unwrap();
+            kept = smb_share::put(&spec, &f, 2).await.unwrap();
+        }
+        assert_eq!(
+            kept,
+            vec![
+                ("server-20261218-010000.db".to_owned(), 700_002),
+                ("server-20261217-010000.db".to_owned(), 700_001),
+            ]
+        );
+        let mut bad = spec.clone();
+        bad.password = "wrong".into();
+        assert!(smb_share::check(&bad).await.is_err());
+    }
 
     #[test]
     fn a_backup_name_gives_its_time() {

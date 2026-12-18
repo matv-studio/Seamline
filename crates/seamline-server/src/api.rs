@@ -26,6 +26,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/hello", get(hello))
         .route("/v1/moved", get(moved))
         .route("/v1/move-out", post(move_out).layer(small()))
+        .route("/v1/moved-in", post(moved_in).layer(small()))
         .route("/v1/health", get(health))
         .route("/v1/invite-info", post(invite_info).layer(small()))
         .route("/v1/join", post(join).layer(small()))
@@ -97,6 +98,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/storage/restore", post(crate::storage::restore_named))
         .route("/v1/storage/delete", post(crate::storage::delete))
         .route("/v1/storage/copies", post(crate::storage::copies))
+        .route("/v1/storage/relocate", post(crate::relocate::relocate))
+        .route(
+            "/v1/storage/folders",
+            get(crate::relocate::folders).post(crate::relocate::change_folder),
+        )
         .route(
             "/v1/restore",
             post(restore).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
@@ -134,6 +140,7 @@ fn reads_only(path: &str) -> bool {
             | "/v1/pieces"
             | "/v1/storage"
             | "/v1/storage/file"
+            | "/v1/storage/folders"
             | "/v1/sending/test"
             | "/v1/counters"
     ) || path.starts_with("/cal/")
@@ -226,6 +233,25 @@ async fn move_out(
     Ok(Json(Moved { to: Some(to) }))
 }
 
+/// 0.5.5 (Cleis D-300): the Super Admin who sent everyone here notes the move on this new
+/// place: every Super Admin sees who has followed, from any computer, until the old place's
+/// last day (mockup 90).
+async fn moved_in(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<seamline_proto::org::MovedIn>,
+) -> Res<seamline_proto::org::MovedIn> {
+    if !caller.role.is_super() {
+        return Err(ApiErr::forbidden("Only an Admin moves the organization."));
+    }
+    if req.from.trim().is_empty() || req.at <= 0 {
+        return Err(ApiErr::bad("Where from, and when?"));
+    }
+    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    db::meta_set_json(&conn, "moved_in", &req)?;
+    Ok(Json(req))
+}
+
 /// Once moved, every request but `/v1/hello` and `/v1/moved` is turned away (410, `moved`, the
 /// new address as its message): nothing is written here any more.
 async fn moved_guard(
@@ -234,6 +260,23 @@ async fn moved_guard(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    // 0.5.5: while the data folder is copied elsewhere, nothing is written (it would be lost).
+    if req.method() == axum::http::Method::POST
+        && !reads_only(req.uri().path())
+        && app
+            .relocating
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    {
+        return ApiErr(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "relocating",
+            "The server is moving its data: try again in a moment".into(),
+            None,
+        )
+        .into_response();
+    }
     let to = app.moved.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match to {
         Some(to) if !matches!(req.uri().path(), "/v1/hello" | "/v1/moved") => {
@@ -2251,6 +2294,11 @@ async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<seamline_prot
         pin_set: db::meta_get(&conn, "pin")?.is_some(),
         access_secret: if crate::local::replaying().is_some() {
             db::meta_json(&conn, "pin")
+        } else {
+            None
+        },
+        moved_in: if caller.role.is_super() {
+            db::meta_json(&conn, "moved_in")
         } else {
             None
         },

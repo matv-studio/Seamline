@@ -323,6 +323,49 @@ impl Client {
         read_response_of(BufReader::new(tls), cert, method == "HEAD")
     }
 
+    /// 0.5.5 (Cleis D-300): [`Client::request`] over plain HTTP, for a NAS reached at a
+    /// private address of the local network only (refused for any other address). The answer
+    /// carries no certificate (all zeros).
+    pub fn request_plain(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> Result<Response, NetError> {
+        if !is_private_host(self.host()) {
+            return Err(NetError::Unreachable(
+                "http:// is only for an address of the local network".into(),
+            ));
+        }
+        let (hostport, prefix) = self.endpoint();
+        let addr = hostport
+            .to_socket_addrs()
+            .map_err(|e| NetError::Unreachable(e.to_string()))?
+            .next()
+            .ok_or_else(|| NetError::Unreachable(self.address.clone()))?;
+        let mut tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5).min(self.timeout))
+            .map_err(|e| NetError::Unreachable(e.to_string()))?;
+        tcp.set_read_timeout(Some(self.timeout)).ok();
+        tcp.set_write_timeout(Some(self.timeout)).ok();
+        let body = body.unwrap_or_default();
+        let mut head = format!(
+            "{method} {prefix}{path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: Seamline/{}\r\nContent-Length: {}\r\n",
+            hostport,
+            env!("CARGO_PKG_VERSION"),
+            body.len()
+        );
+        for (k, v) in headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        head.push_str("\r\n");
+        tcp.write_all(head.as_bytes())
+            .and_then(|_| tcp.write_all(body))
+            .and_then(|_| tcp.flush())
+            .map_err(|e| NetError::Unreachable(e.to_string()))?;
+        read_response_of(BufReader::new(tcp), [0; 32], method == "HEAD")
+    }
+
     /// POST a JSON body, read a JSON answer. A refusal becomes [`NetError::Api`].
     pub fn call<Q: Serialize, R: DeserializeOwned>(
         &self,
@@ -379,6 +422,29 @@ fn tls_error(e: std::io::Error, untrusted: bool) -> NetError {
 }
 
 const MAX_BODY: usize = 256 * 1024 * 1024;
+
+/// 0.5.5: whether `host` (a name or an address, without its port) is on the local network: a
+/// private, link-local or loopback address, or a name without a dot or ending in `.local`,
+/// `.lan`, `.home.arpa`, `.internal`. Only such a place may be reached over plain HTTP.
+pub fn is_private_host(host: &str) -> bool {
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v) => v.is_private() || v.is_link_local() || v.is_loopback(),
+            std::net::IpAddr::V6(v) => {
+                v.is_loopback()
+                    || (v.segments()[0] & 0xfe00) == 0xfc00
+                    || (v.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    let h = h.to_ascii_lowercase();
+    !h.is_empty()
+        && (!h.contains('.')
+            || [".local", ".lan", ".home.arpa", ".internal"]
+                .iter()
+                .any(|s| h.ends_with(s)))
+}
 
 fn read_response<R: Read>(r: BufReader<R>, cert: [u8; 32]) -> Result<Response, NetError> {
     read_response_of(r, cert, false)
@@ -468,6 +534,33 @@ fn read_response_of<R: Read>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_local_network_is_private() {
+        for h in [
+            "192.168.5.10",
+            "10.0.0.2",
+            "172.20.1.1",
+            "169.254.3.4",
+            "127.0.0.1",
+            "[fd12::1]",
+            "fe80::1",
+            "nas",
+            "NAS.local",
+            "files.lan",
+        ] {
+            assert!(is_private_host(h), "{h}");
+        }
+        for h in [
+            "8.8.8.8",
+            "172.32.0.1",
+            "nas.example-studio.com",
+            "2001:db8::1",
+            "",
+        ] {
+            assert!(!is_private_host(h), "{h}");
+        }
+    }
 
     #[test]
     fn reads_length_and_chunked_bodies() {

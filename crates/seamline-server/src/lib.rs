@@ -14,6 +14,7 @@ pub mod db;
 pub mod delivery;
 pub mod local;
 pub mod oidc;
+pub mod relocate;
 pub mod selfupdate;
 pub mod storage;
 pub mod tls;
@@ -92,6 +93,8 @@ pub struct App {
     /// S-08: the path this organization is served under (`/o/<name>`), empty for the server's
     /// own; added to the addresses given to the apps.
     pub prefix: String,
+    /// 0.5.5 (Cleis D-300): the data folder being moved there; writes wait meanwhile.
+    pub relocating: Mutex<Option<String>>,
 }
 
 /// Address of the peer, set on each request.
@@ -385,6 +388,7 @@ impl App {
             outbox: Mutex::new(None),
             storage: Mutex::new(storage::State::default()),
             prefix,
+            relocating: Mutex::new(None),
         }))
     }
 
@@ -456,7 +460,7 @@ pub fn finish_rotation(conn: &Connection, cert: &[u8], key: &[u8]) -> rusqlite::
 }
 
 /// The data folder is for the service account alone.
-fn restrict(dir: &Path) {
+pub(crate) fn restrict(dir: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

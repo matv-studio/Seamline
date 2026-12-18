@@ -105,6 +105,17 @@ fn parse() -> Result<Args, String> {
             _ => return Err(format!("unknown option {k}")),
         }
     }
+    // 0.5.5 (Cleis D-300): a data folder moved from the app leaves a pointer in the old one
+    // (the one the service names); what was copied is erased there once the new one is used.
+    if a.cmd != "install" && a.cmd != "init" {
+        let to = seamline_server::relocate::follow(&a.data);
+        if to != a.data {
+            if matches!(a.cmd.as_str(), "run" | "service") {
+                seamline_server::relocate::tidy(&a.data);
+            }
+            a.data = to;
+        }
+    }
     Ok(a)
 }
 
