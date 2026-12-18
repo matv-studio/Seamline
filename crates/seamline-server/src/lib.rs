@@ -193,6 +193,8 @@ impl From<rusqlite::Error> for ApiErr {
 
 /// D-181: where the organization went (`meta`), set by `/v1/move-out`.
 pub const MOVED_TO: &str = "moved_to";
+/// The organization's Stack as files, in the data folder (Readable folders, Cleis D-300).
+pub const STACK_DIR: &str = "Stack";
 /// Since when this place holds the organization (seconds since 1970).
 pub const HERE_SINCE: &str = "here_since";
 

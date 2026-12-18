@@ -191,11 +191,45 @@ pub fn storage_of(app: &App) -> Storage {
         backups_dir: crate::relocate::shown(&dir),
         relocating,
         relocate_error: st.relocate_error.clone(),
+        stack: stack_of(&app.dir.join(crate::STACK_DIR)),
         every_hours: cfg.backups.every_hours,
         keep: cfg.backups.keep,
         backups,
         copies,
     }
+}
+
+/// The organization's Stack folder in the data folder, its files and their size (hidden files
+/// and folders left out); nothing while the server does not keep it.
+pub fn stack_of(dir: &std::path::Path) -> Option<seamline_proto::org::StackPlace> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let (mut files, mut bytes) = (0u64, 0u64);
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            match e.file_type() {
+                Ok(t) if t.is_dir() => todo.push(e.path()),
+                Ok(t) if t.is_file() => {
+                    files += 1;
+                    bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(seamline_proto::org::StackPlace {
+        dir: crate::relocate::shown(dir),
+        files,
+        bytes,
+    })
 }
 
 type Res<T> = Result<Json<T>, ApiErr>;
@@ -965,6 +999,24 @@ mod webdav {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stack_folder_counted() {
+        let d = tempfile::tempdir().unwrap();
+        let st = d.path().join(crate::STACK_DIR);
+        assert_eq!(stack_of(&st), None, "not kept yet");
+        std::fs::create_dir_all(st.join("Team Films").join(".cleis")).unwrap();
+        std::fs::write(st.join("Team Films").join("Brief.md"), b"# Brief").unwrap();
+        std::fs::write(
+            st.join("Team Films").join(".cleis").join("index.json"),
+            b"{}",
+        )
+        .unwrap();
+        std::fs::write(st.join("Prices.csv"), b"a,b\n").unwrap();
+        let p = stack_of(&st).unwrap();
+        assert_eq!((p.files, p.bytes), (2, 11));
+        assert!(p.dir.ends_with(crate::STACK_DIR));
+    }
 
     /// Against a WebDAV folder over plain HTTP on this machine (never the network):
     /// `SEAMLINE_DAV_TEST=http://127.0.0.1:8099/Backups,user,password cargo test -p

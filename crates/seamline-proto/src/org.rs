@@ -1908,6 +1908,20 @@ pub struct Storage {
     /// 0.5.5: the last move of the data folder that failed, and why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relocate_error: Option<String>,
+    /// 0.5.5 (Cleis D-300, mockup 93): the organization's Stack as files on the server
+    /// (`<data>/Stack`, the Readable folders), once the server keeps it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stack: Option<StackPlace>,
+}
+
+/// Where the server keeps the organization's Stack, and what it holds there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StackPlace {
+    /// The folder, as the server's machine names it.
+    pub dir: String,
+    pub files: u64,
+    pub bytes: u64,
 }
 
 /// 0.5.5 (Cleis D-300): `GET /v1/storage/folders?at=` (Super Admin): the disks of the server's
