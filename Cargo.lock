@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "seamline-crypto"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2707,7 +2707,7 @@ dependencies = [
 
 [[package]]
 name = "seamline-net"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "rustls",
  "seamline-crypto",
@@ -2719,7 +2719,7 @@ dependencies = [
 
 [[package]]
 name = "seamline-proto"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "data-encoding",
  "hmac",
@@ -2736,7 +2736,7 @@ dependencies = [
 
 [[package]]
 name = "seamline-server"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "axum",
  "data-encoding",
