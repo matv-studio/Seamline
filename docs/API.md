@@ -4,6 +4,10 @@ Ce que chaque version change pour Cleis, Reelin et les applis à venir : routes,
 Règle (S-03) : ajout seulement, `#[serde(default)]`, jamais de renommage ; une appli suit en changeant
 son étiquette. Détails et raisons : `docs/DECISIONS.md`.
 
+## v0.5.9 (21/12/2026)
+
+Same API as 0.5.8 (0.5.8 was never built: its `Cargo.lock` was out of date).
+
 ## v0.5.8 (21/12/2026)
 
 | Quoi | Changement | Ce que l'appli fait |
