@@ -5,7 +5,7 @@
 #   already (tag.yml, author Claude).
 # Usage: release.ps1 -Version vX.Y.Z [-NoDraft] [-Mac imac-wifi]
 # Output: C:\MATV_LOCAL\_Interne\Seamline\ci\versions\<version>\dist\ (Cleis tools/local/tidy.ps1)
-param([Parameter(Mandatory)] [string] $Version, [switch] $NoDraft, [string] $Mac = 'imac')
+param([Parameter(Mandatory)] [string] $Version, [switch] $NoDraft, [string] $Mac = 'mac-build')
 $ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ci = 'C:\MATV_LOCAL\_Interne\Seamline\ci'
