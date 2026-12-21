@@ -2353,6 +2353,7 @@ fn another_computer_of_a_member() {
         )
         .unwrap();
     assert_eq!(r.refused.len(), 1, "a Member does not write groups");
+    assert_eq!(r.refused_why, vec!["groups are made by admins".to_owned()]);
 
     // Removed: the laptop cannot sign in any more.
     let _: PushReply = lea
@@ -2409,6 +2410,23 @@ fn removed_member_joins_again_and_is_purged() {
         1
     );
     assert_eq!(app.purge_member("sam@example-studio.com").unwrap(), (0, 1));
+    // 0.5.8: the server's log, for admins only.
+    let logs: seamline_proto::org::ServerLogs = lea.client.get("/v1/logs").unwrap();
+    let has = |src: &str, m: &str| {
+        logs.lines
+            .iter()
+            .any(|l| l.source == src && l.message.contains(m))
+    };
+    assert!(has("Server", "Started"));
+    assert!(has("Members", "Sam removed"));
+    assert!(has("Admin", "member-purge: 1"));
+    let mut sam2 = sam2;
+    sam2.sign_in(None).unwrap();
+    assert!(
+        sam2.client
+            .get::<seamline_proto::org::ServerLogs>("/v1/logs")
+            .is_err()
+    );
 }
 
 /// Mockup 62 (D-200): the server gives its addresses in `/v1/hello`; an admin switches a card

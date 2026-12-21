@@ -100,6 +100,7 @@ pub fn router(app: Arc<App>) -> Router {
             post(crate::stack::put_file).layer(DefaultBodyLimit::max(160 * 1024 * 1024)),
         )
         .route("/v1/stack/remove", post(crate::stack::remove_file))
+        .route("/v1/logs", get(crate::serverlog::list))
         .route("/v1/storage", get(crate::storage::view))
         .route("/v1/storage/backup", post(crate::storage::back_up_now))
         .route("/v1/storage/file", get(crate::storage::file))
@@ -147,6 +148,7 @@ fn reads_only(path: &str) -> bool {
             | "/v1/backup"
             | "/v1/pieces"
             | "/v1/storage"
+            | "/v1/logs"
             | "/v1/stack/index"
             | "/v1/stack/get"
             | "/v1/storage/file"
@@ -1165,6 +1167,14 @@ async fn join(
         return Err(ApiErr::bad("Enter your name."));
     }
     if key_known(&conn, &req.account_public)? {
+        crate::serverlog::note(
+            &conn,
+            "warning",
+            "Join",
+            "Invitation refused: this vault already belongs to the organization",
+            &email,
+            &name,
+        );
         return Err(ApiErr::bad(
             "This vault already belongs to the organization.",
         ));
@@ -1380,6 +1390,14 @@ fn session_check(app: &App, peer: &Peer, req: &SessionRequest, t: i64) -> Result
         ));
     };
     if m.revoked.is_some() {
+        crate::serverlog::note(
+            &conn,
+            "warning",
+            "Sign-in",
+            "A removed member tried to sign in",
+            &req.device,
+            &m.name,
+        );
         return Err(ApiErr::unauthorized(
             "revoked",
             "This account was removed from the organization.",
@@ -2508,16 +2526,30 @@ async fn push(
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     let tx = conn.unchecked_transaction()?;
     let mut refused = vec![];
+    // 0.5.8 (Cleis mockup 97): why, for the logs.
+    let mut why: Vec<String> = vec![];
     let t = now();
     for row in req.rows {
-        let refuse = |refused: &mut Vec<(String, String)>| {
+        let mut refuse = |refused: &mut Vec<(String, String)>, reason: String| {
             refused.push((row.kind.clone(), row.id.clone()));
+            why.push(reason);
         };
-        if !seamline_proto::is_record_kind(&row.kind)
-            || !has_key(&conn, row.space, caller.id)?
-            || key_gen(&conn, row.space)? != Some(row.key_gen)
-        {
-            refuse(&mut refused);
+        let server_gen = key_gen(&conn, row.space)?;
+        let first = if !seamline_proto::is_record_kind(&row.kind) {
+            Some("unknown kind".to_owned())
+        } else if !has_key(&conn, row.space, caller.id)? {
+            Some("no key to this space".to_owned())
+        } else if server_gen != Some(row.key_gen) {
+            Some(format!(
+                "old key generation (sent {}, server {})",
+                row.key_gen,
+                server_gen.map_or("none".to_owned(), |g| g.to_string())
+            ))
+        } else {
+            None
+        };
+        if let Some(r) = first {
+            refuse(&mut refused, r);
             continue;
         }
         let ex = existing(&conn, &row.kind, &row.id)?;
@@ -2544,7 +2576,22 @@ async fn push(
                     .exists([&row.kind, &row.id])?,
             };
         if !allowed {
-            refuse(&mut refused);
+            let reason = if !caller.role.can(Perm::Edit) || !caller.role.can(perm) {
+                "the role cannot change it".to_owned()
+            } else if row.kind == "group" && !caller.role.can(Perm::Manage) {
+                "groups are made by admins".to_owned()
+            } else if !caller.role.is_admin() && no_edit(&conn, row.space, caller.id)? {
+                "read only in this space".to_owned()
+            } else if let Some(ex) = &ex {
+                if ex.changed >= row.changed {
+                    "older than the server's copy".to_owned()
+                } else {
+                    "in a space this member cannot change".to_owned()
+                }
+            } else {
+                "erased on the server".to_owned()
+            };
+            refuse(&mut refused, reason);
             continue;
         }
         if ex.is_some() {
@@ -2589,6 +2636,7 @@ async fn push(
             || (!caller.role.is_admin() && no_edit(&conn, ex.space, caller.id)?)
         {
             refused.push((kind, id));
+            why.push("the role cannot erase it here".to_owned());
             continue;
         }
         let seq = db::next_seq(&conn)?;
@@ -2610,10 +2658,29 @@ async fn push(
         e.item = Some(format!("{kind}/{id}"));
         app.record(&conn, e)?;
     }
+    if !refused.is_empty() {
+        let name = member(&conn, caller.id)?
+            .map(|m| m.name)
+            .unwrap_or_default();
+        let detail: Vec<String> = refused
+            .iter()
+            .zip(&why)
+            .map(|((k, i), w)| format!("{k}/{i}: {w}"))
+            .collect();
+        crate::serverlog::note(
+            &conn,
+            "error",
+            "Push",
+            &format!("{} row(s) refused", refused.len()),
+            &detail.join("\n"),
+            &name,
+        );
+    }
     tx.commit()?;
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused,
+        refused_why: why,
     }))
 }
 
@@ -2685,6 +2752,7 @@ async fn create_space(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused: vec![],
+        ..Default::default()
     }))
 }
 
@@ -2769,6 +2837,7 @@ async fn rekey(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused: vec![],
+        ..Default::default()
     }))
 }
 
@@ -2819,6 +2888,7 @@ async fn grants(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused,
+        ..Default::default()
     }))
 }
 
@@ -2867,6 +2937,7 @@ async fn admin_keys(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused,
+        ..Default::default()
     }))
 }
 
@@ -3329,6 +3400,17 @@ async fn revoke(
         "DELETE FROM join_groups WHERE member = ?1",
         [id.to_string()],
     )?;
+    let by = member(&conn, caller.id)?
+        .map(|x| x.name)
+        .unwrap_or_default();
+    crate::serverlog::note(
+        &conn,
+        "info",
+        "Members",
+        &format!("{} removed", m.name),
+        &m.email,
+        &by,
+    );
     let mut e = caller.event(Action::Revoked);
     e.note = m.name.clone();
     app.record(&conn, e)?;
@@ -3336,6 +3418,7 @@ async fn revoke(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused: vec![],
+        ..Default::default()
     }))
 }
 
@@ -3890,6 +3973,7 @@ pub(crate) fn restore_bytes(app: &Arc<App>, caller: &Caller, body: &[u8]) -> Res
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused: vec![],
+        ..Default::default()
     }))
 }
 
@@ -4180,6 +4264,7 @@ async fn update_space(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused: vec![],
+        ..Default::default()
     }))
 }
 
@@ -4208,6 +4293,7 @@ async fn delete_space(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused: vec![],
+        ..Default::default()
     }))
 }
 
@@ -4259,6 +4345,7 @@ async fn reserve(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused: vec![],
+        ..Default::default()
     }))
 }
 
@@ -4295,6 +4382,7 @@ async fn set_owner(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused: vec![],
+        ..Default::default()
     }))
 }
 
@@ -4322,6 +4410,7 @@ async fn escrow(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused: vec![],
+        ..Default::default()
     }))
 }
 
@@ -4370,6 +4459,7 @@ async fn super_keys(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused,
+        ..Default::default()
     }))
 }
 
@@ -4380,6 +4470,7 @@ struct UpdateAsk {
 }
 
 async fn update_server(
+    State(app): State<Arc<App>>,
     caller: Caller,
     Json(req): Json<UpdateAsk>,
 ) -> Res<crate::selfupdate::Status> {
@@ -4398,6 +4489,7 @@ async fn update_server(
     if crate::selfupdate::status().state == "downloading" {
         return Ok(Json(crate::selfupdate::status()));
     }
+    note_update(&app, &caller, &v);
     crate::selfupdate::start(v, crate::selfupdate::api());
     Ok(Json(crate::selfupdate::status()))
 }
@@ -4413,6 +4505,7 @@ struct GivenArchive {
 }
 
 async fn update_server_given(
+    State(app): State<Arc<App>>,
     caller: Caller,
     axum::extract::Query(q): axum::extract::Query<GivenArchive>,
     body: axum::body::Bytes,
@@ -4433,8 +4526,27 @@ async fn update_server_given(
     if crate::selfupdate::status().state == "downloading" {
         return Ok(Json(crate::selfupdate::status()));
     }
+    note_update(&app, &caller, &v);
     crate::selfupdate::start_given(v, q.name, q.sum, body.to_vec());
     Ok(Json(crate::selfupdate::status()))
+}
+
+/// 0.5.8: an update asked, in the server's log (the start that follows says it is done).
+fn note_update(app: &App, caller: &Caller, to: &str) {
+    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    let by = member(&conn, caller.id)
+        .ok()
+        .flatten()
+        .map(|m| m.name)
+        .unwrap_or_default();
+    crate::serverlog::note(
+        &conn,
+        "info",
+        "Update",
+        &format!("{} → {to}", env!("CARGO_PKG_VERSION")),
+        "",
+        &by,
+    );
 }
 
 async fn update_status(caller: Caller) -> Res<crate::selfupdate::Status> {

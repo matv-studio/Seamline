@@ -1350,6 +1350,31 @@ pub struct PushReply {
     pub seq: u64,
     /// `(kind, id)` the server refused (no right, older than its copy, old key).
     pub refused: Vec<(String, String)>,
+    /// 0.5.8: why each of `refused` was refused, in the same order (English, for the logs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_why: Vec<String>,
+}
+
+/// 0.5.8 (Cleis mockup 97): a line of the server's log, read by admins (`GET /v1/logs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerLogLine {
+    pub at: i64,
+    /// `error`, `warning`, `info` or `done`.
+    pub level: String,
+    /// What it is about: Server, Push, Sign-in, Join, Members, Backup, Copies, Update, Admin.
+    pub source: String,
+    pub message: String,
+    #[serde(default)]
+    pub detail: String,
+    /// The member it is about, by name (empty: the server itself).
+    #[serde(default)]
+    pub member: String,
+}
+
+/// The server's log, newest first (30 days kept).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ServerLogs {
+    pub lines: Vec<ServerLogLine>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

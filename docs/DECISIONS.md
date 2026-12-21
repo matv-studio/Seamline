@@ -197,3 +197,15 @@ Retours de l'utilisateur sur Cleis 0.5.3 (serveur Windows, organisation venue du
 - Pourquoi pas réactiver la même ligne (voie A) : rejetée par l'utilisateur.
 - En suspens : aucun.
 
+## S-17 — Le journal du serveur (21/12/2026, Cleis maquette 97)
+
+- Demande : lire depuis Cleis les erreurs et événements du serveur, avec leurs détails, pour les
+  comprendre et les transmettre (Réglages › Logs).
+- Acté : table `server_log` dans le fichier du serveur (30 jours), écrite par le serveur
+  (`serverlog::note`) : démarrage et version, mise à jour demandée, sauvegarde automatique faite
+  ou échouée, copie échouée, adhésion refusée, connexion d'un membre retiré, membre retiré,
+  lignes refusées avec leur raison, `member-purge`. Lue par `GET /v1/logs` (admins).
+  `PushReply.refused_why` donne la raison de chaque refus à l'appli.
+- Jamais de secret ni de contenu d'enregistrement dans ce journal (sortes et identifiants
+  seulement). Il n'est pas le journal d'activité chaîné et signé, qui reste tel quel.
+

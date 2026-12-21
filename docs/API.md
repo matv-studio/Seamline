@@ -4,6 +4,13 @@ Ce que chaque version change pour Cleis, Reelin et les applis à venir : routes,
 Règle (S-03) : ajout seulement, `#[serde(default)]`, jamais de renommage ; une appli suit en changeant
 son étiquette. Détails et raisons : `docs/DECISIONS.md`.
 
+## v0.5.8 (21/12/2026)
+
+| Quoi | Changement | Ce que l'appli fait |
+| --- | --- | --- |
+| `GET /v1/logs` | Nouvelle lecture (admins) : `ServerLogs {lines: [ServerLogLine {at, level, source, message, detail, member}]}`, le plus récent d'abord, 30 jours gardés (S-17) | Cleis 0.5.6 : Réglages › Logs › Server. |
+| `PushReply.refused_why` | `Vec<String>`, dans l'ordre de `refused` : pourquoi chaque ligne a été refusée (« old key generation (sent 3, server 4) », « older than the server's copy »…) | Le journal du poste le montre. |
+
 ## v0.5.7 (21/12/2026)
 
 | Quoi | Changement | Ce que l'appli fait |

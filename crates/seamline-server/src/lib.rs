@@ -16,6 +16,7 @@ pub mod local;
 pub mod oidc;
 pub mod relocate;
 pub mod selfupdate;
+pub mod serverlog;
 pub mod stack;
 pub mod storage;
 pub mod tls;
@@ -479,6 +480,19 @@ impl App {
             tx.execute("UPDATE spaces SET owner = NULL WHERE owner = ?1", [id])?;
             gone += tx.execute("DELETE FROM members WHERE id = ?1", [id])?;
         }
+        if gone > 0 {
+            serverlog::note(
+                &tx,
+                "info",
+                "Admin",
+                &format!(
+                    "member-purge: {gone} removed member(s) erased ({})",
+                    email.trim()
+                ),
+                "",
+                "",
+            );
+        }
         tx.commit()?;
         Ok((gone, found.iter().filter(|(_, r)| !*r).count()))
     }
@@ -583,6 +597,11 @@ pub async fn serve_with(
         .server_config()
         .map_err(ServerError::Setup)?;
     let acceptor = tokio_rustls::TlsAcceptor::from(config);
+    let started = format!("Started · {}", env!("CARGO_PKG_VERSION"));
+    app.note("info", "Server", &started, "");
+    for (_, h) in &hosted {
+        h.note("info", "Server", &started, "");
+    }
     let mut router = api::router(app.clone());
     // S-08: the hosted organizations, each its own API under its prefix.
     for (_, h) in hosted {
@@ -670,10 +689,23 @@ pub async fn backup_loop(app: Arc<App>, dir: PathBuf, every_hours: u32, keep: u3
         match tokio::task::spawn_blocking(move || a.backup_to(&d, k)).await {
             Ok(Ok(p)) => {
                 println!("backup: {}", p.display());
+                let mb = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) as f64 / 1e6;
+                app.note(
+                    "done",
+                    "Backup",
+                    &format!("Automatic backup · {mb:.1} MB"),
+                    "",
+                );
                 storage::copy_out(app.clone(), p).await;
             }
-            Ok(Err(e)) => eprintln!("backup failed: {e}"),
-            Err(e) => eprintln!("backup failed: {e}"),
+            Ok(Err(e)) => {
+                eprintln!("backup failed: {e}");
+                app.note("error", "Backup", "Automatic backup failed", &e.to_string());
+            }
+            Err(e) => {
+                eprintln!("backup failed: {e}");
+                app.note("error", "Backup", "Automatic backup failed", &e.to_string());
+            }
         }
         tokio::time::sleep(every).await;
     }

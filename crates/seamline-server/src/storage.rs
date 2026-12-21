@@ -413,6 +413,14 @@ pub async fn copy_out(app: Arc<App>, file: PathBuf) {
                     .unwrap_or_else(|e| Err(e.to_string()))
             }
         };
+        if let Err(e) = &r {
+            app.note(
+                "warning",
+                "Copies",
+                &format!("Copy to {} failed", place_of(&c.spec)),
+                e,
+            );
+        }
         let mut st = app.storage.lock().unwrap_or_else(|e| e.into_inner());
         let run = st.runs.entry(c.id.clone()).or_default();
         run.last_at = Some(crate::local::now());

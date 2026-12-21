@@ -130,6 +130,7 @@ pub fn configure(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
          CREATE TABLE IF NOT EXISTS counter_keys (name TEXT NOT NULL, key TEXT NOT NULL, value INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (name, key)) STRICT;",
     )?;
+    crate::serverlog::ensure(conn)?;
     Ok(())
 }
 
