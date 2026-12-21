@@ -449,6 +449,40 @@ impl App {
     }
 
     /// A new invitation code for the server's current certificate (command line).
+    /// 21/12/2026: the members removed with this e-mail, erased (their line, keys, accesses,
+    /// codes, sessions); the activity log keeps their events. Returns (erased, still members).
+    pub fn purge_member(&self, email: &str) -> Result<(usize, usize), ServerError> {
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let found: Vec<(String, bool)> = conn
+            .prepare("SELECT id, revoked IS NOT NULL FROM members WHERE lower(email) = lower(?1)")?
+            .query_map([email.trim()], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let tx = conn.unchecked_transaction()?;
+        let mut gone = 0;
+        for (id, _) in found.iter().filter(|(_, revoked)| *revoked) {
+            for t in [
+                "access",
+                "admin_keys",
+                "super_keys",
+                "codes",
+                "code_sends",
+                "pin_ok",
+                "published",
+                "member_keys",
+                "join_groups",
+                "sessions",
+                "remembered",
+            ] {
+                tx.execute(&format!("DELETE FROM {t} WHERE member = ?1"), [id])?;
+            }
+            tx.execute("DELETE FROM invites WHERE member = ?1", [id])?;
+            tx.execute("UPDATE spaces SET owner = NULL WHERE owner = ?1", [id])?;
+            gone += tx.execute("DELETE FROM members WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok((gone, found.iter().filter(|(_, r)| !*r).count()))
+    }
+
     pub fn invite(&self, name: &str, email: &str, role: &str) -> Result<String, ServerError> {
         let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
         Ok(api::create_invite(

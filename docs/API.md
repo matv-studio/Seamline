@@ -4,6 +4,14 @@ Ce que chaque version change pour Cleis, Reelin et les applis à venir : routes,
 Règle (S-03) : ajout seulement, `#[serde(default)]`, jamais de renommage ; une appli suit en changeant
 son étiquette. Détails et raisons : `docs/DECISIONS.md`.
 
+## v0.5.7 (21/12/2026)
+
+| Quoi | Changement | Ce que l'appli fait |
+| --- | --- | --- |
+| `POST /v1/join` | Le coffre d'un membre retiré peut rejoindre de nouveau : un nouveau membre (S-16) ; « This vault already belongs to the organization » seulement pour un membre encore là | Rien : une invitation ordinaire suffit. |
+| `members.account_public` d'un membre retiré | Remplacé par une clé à lui (jamais celle d'un coffre) au retrait ou à la nouvelle adhésion | Rien : la connexion d'un membre retiré passe par son id et répond toujours `revoked`. |
+| `seamline-server member-purge --data DIR --email EMAIL` | Ligne de commande : efface du serveur les membres retirés à cette adresse (clés, accès, codes, sessions) ; le journal garde leurs événements ; un membre encore là n'est jamais effacé | Rien. |
+
 ## v0.5.6 (18/12/2026)
 
 Comme v0.5.5, qui n'a jamais été publiée (son étiquette est sur `35cf73d`, avant `Storage.stack`) ; les applis prennent l'étiquette v0.5.6.

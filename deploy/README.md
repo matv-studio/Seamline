@@ -38,6 +38,13 @@ It prints the first administrator's invitation code. Restart the server; apps bu
 `restore`, `status`) take `--data DATA/orgs/essai`. Automatic backups go to
 `<backups>/orgs/essai`.
 
+### A removed member
+
+A member removed in the app keeps a line for the activity history; its vault can join again with
+a new invitation. `seamline-server member-purge --data DATA --email EMAIL` erases the removed
+members with that address (keys, accesses, codes, sessions); members still in the organization
+are never erased.
+
 ## 2. Start it with the system
 
 | System | Command (as administrator) |

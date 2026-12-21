@@ -63,9 +63,26 @@ struct Person {
 }
 
 fn join(addr: &str, code: &str, name: &str, email: &str) -> Result<Person, NetError> {
+    join_with(
+        addr,
+        code,
+        name,
+        email,
+        KeyPair::generate().unwrap(),
+        SigningKeyPair::generate().unwrap(),
+    )
+}
+
+/// The same with a vault's keys (a vault joining again).
+fn join_with(
+    addr: &str,
+    code: &str,
+    name: &str,
+    email: &str,
+    account: KeyPair,
+    signing: SigningKeyPair,
+) -> Result<Person, NetError> {
     let inv = Invitation::parse(code).unwrap();
-    let account = KeyPair::generate().unwrap();
-    let signing = SigningKeyPair::generate().unwrap();
     let mut req = JoinRequest {
         token: inv.token.to_vec(),
         name: name.into(),
@@ -2343,6 +2360,55 @@ fn another_computer_of_a_member() {
         .call("/v1/members/revoke", &IdOnly { id: hugo.member.0 })
         .unwrap();
     assert!(laptop.sign_in(None).is_err());
+}
+
+/// 21/12/2026: a removed member's vault joins again (a new member), and a removed member is
+/// erased from the server by `member-purge`; a member still in is never erased.
+#[test]
+fn removed_member_joins_again_and_is_purged() {
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let app = App::open(&dir).unwrap();
+    let srv = Server::start_app(app.clone(), dir);
+    let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let (a_sec, s_sec) = (
+        *KeyPair::generate().unwrap().secret_bytes(),
+        *SigningKeyPair::generate().unwrap().secret_bytes(),
+    );
+    let keys = || {
+        (
+            KeyPair::from_secret_bytes(a_sec),
+            SigningKeyPair::from_secret_bytes(s_sec),
+        )
+    };
+    let inv = app
+        .invite("Sam", "sam@example-studio.com", "member")
+        .unwrap();
+    let (a, s) = keys();
+    let sam = join_with(&srv.addr, &inv, "Sam", "sam@example-studio.com", a, s).unwrap();
+    let _: PushReply = lea
+        .client
+        .call("/v1/members/revoke", &IdOnly { id: sam.member.0 })
+        .unwrap();
+    // The same vault again: a new member.
+    let again = app
+        .invite("Sam", "sam@example-studio.com", "member")
+        .unwrap();
+    let (a, s) = keys();
+    let sam2 = join_with(&srv.addr, &again, "Sam", "sam@example-studio.com", a, s).unwrap();
+    assert_ne!(sam2.member, sam.member);
+    // Purged: the removed line only.
+    assert_eq!(app.purge_member("SAM@example-studio.com").unwrap(), (1, 1));
+    let st = lea.state();
+    assert_eq!(
+        st.members
+            .iter()
+            .filter(|m| m.email == "sam@example-studio.com")
+            .count(),
+        1
+    );
+    assert_eq!(app.purge_member("sam@example-studio.com").unwrap(), (0, 1));
 }
 
 /// Mockup 62 (D-200): the server gives its addresses in `/v1/hello`; an admin switches a card

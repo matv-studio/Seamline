@@ -488,12 +488,32 @@ fn device_keys(conn: &Connection, member: MemberId) -> rusqlite::Result<Vec<([u8
 
 /// A key already used by a member, first or other computer (a vault joins once).
 fn key_known(conn: &Connection, public: &[u8; 32]) -> rusqlite::Result<bool> {
+    // 21/12/2026: a removed member's vault may join again (a new member); its old line keeps
+    // its history only.
     Ok(conn
-        .prepare("SELECT 1 FROM members WHERE account_public = ?1")?
+        .prepare("SELECT 1 FROM members WHERE account_public = ?1 AND revoked IS NULL")?
         .exists([&public[..]])?
         || conn
             .prepare("SELECT 1 FROM member_keys WHERE public = ?1")?
             .exists([&public[..]])?)
+}
+
+/// 21/12/2026: a removed member's vault key, given back (its line keeps a key of its own, never
+/// a vault's), so that vault can join again. Sign-in goes by member id: a removed member's app is
+/// still told it was removed.
+pub(crate) fn free_revoked_key(conn: &Connection, public: &[u8]) -> rusqlite::Result<()> {
+    let ids: Vec<String> = conn
+        .prepare("SELECT id FROM members WHERE account_public = ?1 AND revoked IS NOT NULL")?
+        .query_map([public], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in ids {
+        let stone = sha256(format!("seamline/revoked/{id}").as_bytes());
+        conn.execute(
+            "UPDATE members SET account_public = ?2 WHERE id = ?1",
+            params![id, &stone[..]],
+        )?;
+    }
+    Ok(())
 }
 
 /// Whether `key` is one of `member`'s other computers' keys (not its first).
@@ -1105,6 +1125,7 @@ async fn join(
             ));
         }
         let tx = conn.unchecked_transaction()?;
+        free_revoked_key(&conn, &req.account_public[..])?;
         conn.execute(
             "INSERT INTO member_keys(public, member, verify_key, device, added) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![&req.account_public[..], m.id.to_string(), &req.verify_key[..], req.device, t],
@@ -1150,6 +1171,7 @@ async fn join(
     }
     let id = MemberId(crate::local::uuid_v7());
     let tx = conn.unchecked_transaction()?;
+    free_revoked_key(&conn, &req.account_public[..])?;
     conn.execute(
         "INSERT INTO members(id, name, email, role, account_public, verify_key, created, last_device) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![id.to_string(), name, email, role, &req.account_public[..], &req.verify_key[..], t, req.device],
@@ -3286,6 +3308,7 @@ async fn revoke(
         "UPDATE members SET revoked = ?2 WHERE id = ?1",
         params![id.to_string(), now()],
     )?;
+    free_revoked_key(&conn, &m.account_public[..])?;
     for t in ["sessions", "remembered", "admin_keys", "super_keys"] {
         conn.execute(
             &format!("DELETE FROM {t} WHERE member = ?1"),

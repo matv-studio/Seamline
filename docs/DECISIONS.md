@@ -182,3 +182,18 @@ Retours de l'utilisateur sur Cleis 0.5.3 (serveur Windows, organisation venue du
 - En suspens : un fichier posé à la main dans le dossier du serveur (sans page) n'est pas encore
   pris dans la Library.
 
+## S-16 — Un membre retiré peut revenir ; purge en ligne de commande (21/12/2026)
+
+- Constat : un membre retiré gardait dans sa ligne la clé publique de son coffre (colonne
+  unique, vérifiée à l'adhésion sans regarder `revoked`) : ce coffre ne pouvait plus jamais
+  rejoindre l'organisation (« This vault already belongs to the organization »), cas d'un membre
+  retiré deux fois puis réinvité.
+- Acté (voies B et C choisies par l'utilisateur) : au retrait, et à l'adhésion pour les lignes
+  retirées d'avant, la clé du coffre est rendue (`free_revoked_key` : la ligne prend une clé à
+  elle, empreinte de son id) ; la ligne reste pour l'historique, la nouvelle adhésion crée un
+  nouveau membre. `member-purge --email` efface les lignes retirées à cette adresse (clés,
+  accès, codes, sessions, invitations d'ordinateur, propriété d'espace) ; le journal garde leurs
+  événements (chaîne signée, jamais réécrite) ; un membre encore là n'est jamais effacé.
+- Pourquoi pas réactiver la même ligne (voie A) : rejetée par l'utilisateur.
+- En suspens : aucun.
+

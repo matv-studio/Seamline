@@ -129,6 +129,7 @@ const HELP: &str = "Seamline server
   seamline-server install --data DIR [--print]     start with the system (systemd, launchd, Windows service)
   seamline-server uninstall
   seamline-server invite --data DIR --email EMAIL [--name NAME] [--role ROLE]
+  seamline-server member-purge --data DIR --email EMAIL   (removed members only)
   seamline-server backup --data DIR [--to DIR]
   seamline-server restore --data DIR FILE
   seamline-server rotate --data DIR --finish
@@ -204,6 +205,29 @@ fn run(a: Args) -> Result<(), ServerError> {
             }
             let code = app.invite(&a.name, &a.email, &a.role)?;
             println!("Invitation for {} (valid 7 days):\n\n    {code}\n", a.email);
+            Ok(())
+        }
+        // 21/12/2026: a member removed in the app, erased from the server (its keys, accesses,
+        // codes); the activity log keeps its events. Members still in the organization are
+        // never erased here.
+        "member-purge" => {
+            if !a.email.contains('@') {
+                return Err(ServerError::Setup(
+                    "seamline-server member-purge --data DIR --email EMAIL".into(),
+                ));
+            }
+            let app = App::open(&a.data)?;
+            let (gone, kept) = app.purge_member(&a.email)?;
+            println!(
+                "{gone} removed member(s) with {} erased from {}.",
+                a.email,
+                a.data.display()
+            );
+            if kept > 0 {
+                println!(
+                    "{kept} member(s) with this address still in the organization: remove them in the app first."
+                );
+            }
             Ok(())
         }
         "backup" => {
