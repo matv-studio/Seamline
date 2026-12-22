@@ -910,6 +910,7 @@ fn organization_flow() {
                 org_wrapped: None,
                 recovery_wrapped: None,
                 rows,
+                staged: false,
             },
         )
         .unwrap();
@@ -2294,6 +2295,9 @@ fn another_computer_of_a_member() {
         lea.state().invites.is_empty(),
         "not listed as an invitation"
     );
+    // S-19: such a code waiting does not keep the roles from being changed.
+    let roles = lea.state().roles;
+    let _: Vec<Role> = lea.client.call("/v1/roles", &roles).unwrap();
     let mut laptop = join(&srv.addr, &dev.code, "", "").unwrap();
     assert_eq!(laptop.member, hugo.member, "the same member");
     assert!(join(&srv.addr, &dev.code, "", "").is_err(), "once");
@@ -3007,4 +3011,182 @@ fn erased_rows_put_back_and_only_spaces() {
     let ch: Changes = lea.client.call("/v1/pull", &Pull::default()).unwrap();
     assert!(ch.rows.iter().any(|r| r.id == "e"));
     assert_eq!(ch.purged, vec![id("mbox", "m")]);
+}
+
+/// S-19 (audit of 22/12/2026): a space re-encrypted in parts (it holds files), refused when a
+/// row changed meanwhile; a backup put back gives every app its rows again and takes back what
+/// was written since; an event undone with its change leaves the log whole.
+#[test]
+fn rekeyed_in_parts_and_restored_for_every_app() {
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let app = App::open(&dir).unwrap();
+    let srv = Server::start_app(app.clone(), dir);
+    let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let (k, k2) = (
+        SymmetricKey::generate().unwrap(),
+        SymmetricKey::generate().unwrap(),
+    );
+    let s = SpaceId::new();
+    let wrapped = |k: &SymmetricKey| wrap_key(&lea.account.public(), k, s.0.as_bytes()).unwrap();
+    let _: PushReply = lea
+        .client
+        .call(
+            "/v1/spaces",
+            &NewSpace {
+                id: s,
+                sealed: vec![1],
+                mode: SpaceMode::EndToEnd,
+                reserved: false,
+                wrapped: wrapped(&k),
+                org_wrapped: None,
+                recovery_wrapped: None,
+                only: None,
+            },
+        )
+        .unwrap();
+    let push = |rows: Vec<Row>| -> PushReply {
+        lea.client
+            .call(
+                "/v1/push",
+                &Changes {
+                    rows,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    let blob = |k: &SymmetricKey, changed, gen_| Row {
+        kind: "blob".into(),
+        ..row(s, k, "f.0", "bytes", changed, gen_)
+    };
+    push(vec![
+        row(s, &k, "a", "v1", 5, 1),
+        row(s, &k, "b", "v1", 5, 1),
+        blob(&k, 5, 1),
+    ]);
+    let backup = lea.client.send("GET", "/v1/backup", None).unwrap().body;
+    assert!(backup.starts_with(b"SQLite format 3"));
+
+    let part = |first, rows: Vec<Row>| {
+        lea.client.call::<_, PushReply>(
+            "/v1/spaces/rekey-rows",
+            &RekeyRows {
+                space: s,
+                key_gen: 2,
+                first,
+                rows,
+            },
+        )
+    };
+    let finish = |rows: Vec<Row>| {
+        lea.client.call::<_, PushReply>(
+            "/v1/spaces/rekey",
+            &Rekey {
+                space: s,
+                key_gen: 2,
+                sealed: vec![2],
+                mode: SpaceMode::EndToEnd,
+                wraps: vec![Wrap {
+                    space: s,
+                    member: lea.member,
+                    wrapped: wrapped(&k2),
+                    key: None,
+                }],
+                org_wrapped: None,
+                recovery_wrapped: None,
+                rows,
+                staged: true,
+            },
+        )
+    };
+    // A part from an attempt given up is dropped by the next first part.
+    part(true, vec![row(s, &k2, "gone", "x", 5, 2)]).unwrap();
+    part(true, vec![blob(&k2, 5, 2)]).unwrap();
+    // One is missing, then one was changed since it was read: nothing is touched.
+    assert!(finish(vec![row(s, &k2, "a", "v1", 5, 2)]).is_err());
+    push(vec![row(s, &k, "b", "v2", 9, 1)]);
+    part(false, vec![row(s, &k2, "a", "v1", 5, 2)]).unwrap();
+    assert!(finish(vec![row(s, &k2, "b", "v1", 5, 2)]).is_err());
+    finish(vec![row(s, &k2, "b", "v2", 9, 2)]).unwrap();
+    let pull = |since| -> Changes {
+        lea.client
+            .call(
+                "/v1/pull",
+                &Pull {
+                    since,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    let ch = pull(0);
+    assert_eq!(ch.rows.len(), 3);
+    for r in &ch.rows {
+        assert_eq!(r.key_gen, 2);
+        let aad = format!("cleis/entry/{}/{s}", r.id);
+        assert!(seamline_crypto::open(&k2, aad.as_bytes(), &r.sealed).is_ok());
+    }
+    // A file's pieces left out when asked so.
+    let lazy: Changes = lea
+        .client
+        .call(
+            "/v1/pull",
+            &Pull {
+                lazy_blobs: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        lazy.rows
+            .iter()
+            .all(|r| r.sealed.is_empty() == (r.kind == "blob"))
+    );
+
+    // Written since the backup, then the backup put back: an app that had read everything gets
+    // the backup's rows again, and is told the later one is gone.
+    push(vec![row(s, &k2, "later", "x", 10, 2)]);
+    let read = pull(0).seq;
+    let r = lea
+        .client
+        .send("POST", "/v1/restore", Some(&backup))
+        .unwrap();
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let ch = pull(read);
+    let mut ids: Vec<&str> = ch.rows.iter().map(|r| r.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["a", "b", "f.0"]);
+    assert!(ch.rows.iter().all(|r| r.key_gen == 1));
+    assert_eq!(ch.purged, vec![("entry".to_owned(), "later".to_owned())]);
+    assert!(pull(ch.seq).rows.is_empty());
+    let r = push(vec![row(s, &k, "a", "v3", 20, 1)]);
+    assert!(r.refused.is_empty());
+    assert_eq!(pull(ch.seq).rows.len(), 1);
+
+    // The log: a change undone after its event was written.
+    {
+        let conn = app.db.lock().unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        app.record(
+            &conn,
+            Event {
+                seq: 0,
+                at: seamline_proto::now(),
+                member: None,
+                device: String::new(),
+                action: Action::Edited,
+                space: None,
+                item: None,
+                detail: None,
+                note: String::new(),
+            },
+        )
+        .unwrap();
+        tx.rollback().unwrap();
+    }
+    push(vec![row(s, &k, "a", "v4", 30, 1)]);
+    let i: Integrity = lea.client.call("/v1/log/verify", &()).unwrap();
+    assert!(i.intact, "{:?}", i.problem);
 }

@@ -1439,6 +1439,21 @@ pub struct Rekey {
     #[serde(with = "b64::opt", default)]
     pub recovery_wrapped: Option<Vec<u8>>,
     pub rows: Vec<Row>,
+    /// S-19: the other rows were sent before, in parts (`/v1/spaces/rekey-rows`).
+    #[serde(default)]
+    pub staged: bool,
+}
+
+/// S-19: some rows of a space sealed with its next key, sent before the [`Rekey`] that puts
+/// them all in place at once (a space with files does not fit in one request).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RekeyRows {
+    pub space: SpaceId,
+    pub key_gen: u32,
+    /// The first part: what an earlier attempt left is dropped.
+    #[serde(default)]
+    pub first: bool,
+    pub rows: Vec<Row>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

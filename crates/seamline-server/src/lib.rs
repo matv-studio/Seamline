@@ -242,10 +242,7 @@ impl App {
         let dest = dir.join(name);
         let tmp = dir.join(".backup.tmp");
         let _ = std::fs::remove_file(&tmp);
-        {
-            let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()])?;
-        }
+        self.copy_into(&tmp)?;
         std::fs::rename(&tmp, &dest)?;
         let mut old: Vec<PathBuf> = std::fs::read_dir(dir)?
             .flatten()
@@ -264,6 +261,15 @@ impl App {
             }
         }
         Ok(dest)
+    }
+
+    /// S-19: a whole copy of the server file, read by a connection of its own: the requests go on
+    /// meanwhile (a large Stack on a NAS held every app for the time of the copy).
+    pub(crate) fn copy_into(&self, to: &Path) -> Result<(), rusqlite::Error> {
+        let conn = Connection::open(self.dir.join(DB_FILE))?;
+        conn.busy_timeout(std::time::Duration::from_secs(30))?;
+        conn.execute("VACUUM INTO ?1", [to.to_string_lossy().as_ref()])?;
+        Ok(())
     }
 
     /// Creates the data folder's database and certificate. Returns the invitation code of the
@@ -623,6 +629,18 @@ pub async fn serve_with(
     for (_, h) in &hosted {
         h.note("info", "Server", &started, "");
     }
+    // S-19: what the log keeps beyond the policy's days goes each day, not only at a start.
+    let kept: Vec<Arc<App>> = std::iter::once(app.clone())
+        .chain(hosted.iter().map(|(_, h)| h.clone()))
+        .collect();
+    let pruned = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
+            for a in &kept {
+                a.prune();
+            }
+        }
+    });
     let mut router = api::router(app.clone());
     // S-08: the hosted organizations, each its own API under its prefix.
     for (_, h) in hosted {
@@ -633,6 +651,7 @@ pub async fn serve_with(
         .map(|l| tokio::spawn(accept_loop(l, acceptor.clone(), router.clone())))
         .collect();
     shutdown.await;
+    pruned.abort();
     for t in tasks {
         t.abort();
     }
@@ -733,6 +752,20 @@ pub async fn backup_loop(app: Arc<App>, dir: PathBuf, every_hours: u32, keep: u3
 }
 
 impl App {
+    /// Drops what the policy no longer keeps: the activity log's old events, and the rows of a
+    /// re-encryption never finished.
+    pub fn prune(&self) {
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let now = seamline_proto::now();
+        let _ = db::prune_log(&conn, now);
+        let _ = conn.execute("DELETE FROM rekey_rows WHERE at < ?1", [now - 86_400]);
+        // Codes out of date for a month (a name and an e-mail each).
+        let _ = conn.execute(
+            "DELETE FROM invites WHERE expires < ?1",
+            [now - 30 * 86_400],
+        );
+    }
+
     /// Keeps verification codes in `outbox` instead of sending them (tests).
     pub fn capture_codes(&self) {
         if let Ok(mut o) = self.outbox.lock() {

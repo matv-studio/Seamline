@@ -107,6 +107,11 @@ impl Chain {
         }
     }
 
+    /// The number the next record gets.
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
     pub fn append(&mut self, at: i64, payload: Vec<u8>, witnesses: Vec<Witness>) -> Record {
         let mut r = Record {
             device: self.device,

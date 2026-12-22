@@ -88,6 +88,9 @@ La première fois, le paquet arrête et éteint `CleisServer` et garde son dossi
 - Autres ordinateurs d'un membre (D-193) : clé de chaque ordinateur dans `member_keys`, copies
   dans `key_access` / `key_admin` / `key_super` ; toute requête qui donne ou retire une clé
   pense aux autres ordinateurs.
+- Rejeu d'un dossier partagé : une règle d'acceptation nouvelle vaut `replaying().is_none()`
+  (toutes les copies répondent pareil, S-19).
+- Copie du fichier : `App::copy_into` (connexion à elle), jamais `VACUUM INTO` sous `App::db`.
 - Espaces réservés (D-207) : `owner_of`, `guard_reserved` ; tout chemin qui retire un Super
   Admin remet `spaces.owner` à NULL.
 - Envoi (D-187) : `App::config()` (copie) et `App::set_sending` (réécrit le fichier) ; jamais

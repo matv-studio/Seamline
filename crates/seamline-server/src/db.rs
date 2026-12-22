@@ -128,6 +128,7 @@ pub fn configure(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS key_super (public BLOB PRIMARY KEY REFERENCES member_keys(public) ON DELETE CASCADE, wrapped BLOB NOT NULL) STRICT;
          CREATE TABLE IF NOT EXISTS join_groups (member TEXT PRIMARY KEY REFERENCES members(id), groups TEXT NOT NULL) STRICT;
          CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
+         CREATE TABLE IF NOT EXISTS rekey_rows (space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE, kind TEXT NOT NULL, id TEXT NOT NULL, member TEXT NOT NULL, key_gen INTEGER NOT NULL, sealed BLOB NOT NULL, rev INTEGER NOT NULL, changed INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (space, kind, id)) STRICT;
          CREATE TABLE IF NOT EXISTS counter_keys (name TEXT NOT NULL, key TEXT NOT NULL, value INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (name, key)) STRICT;",
     )?;
     crate::serverlog::ensure(conn)?;
@@ -197,6 +198,42 @@ pub fn seq(conn: &Connection) -> rusqlite::Result<u64> {
         .unwrap_or(0))
 }
 
+/// S-19: a restored file's rows given new change numbers from `from` on (one each, in the order
+/// they had), so that every app takes them again: it already read past the numbers of the
+/// backup, and would never see what is written after it. `gone`: the rows written since the
+/// backup (`kind`, `id`, `space`), said erased.
+pub fn restamp(
+    conn: &Connection,
+    from: u64,
+    gone: &[(String, String, String)],
+    now: i64,
+) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let rows: Vec<i64> = tx
+        .prepare("SELECT rowid FROM records ORDER BY seq, rowid")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut seq = from.max(self::seq(&tx)?);
+    {
+        let mut st = tx.prepare("UPDATE records SET seq = ?2 WHERE rowid = ?1")?;
+        for r in rows {
+            seq += 1;
+            st.execute(params![r, seq as i64])?;
+        }
+        let mut st = tx.prepare(
+            "INSERT INTO purged(kind, id, space, at, seq)
+             SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM records WHERE kind = ?1 AND id = ?2)
+             ON CONFLICT(kind, id) DO UPDATE SET at = excluded.at, seq = excluded.seq",
+        )?;
+        for (kind, id, space) in gone {
+            seq += 1;
+            st.execute(params![kind, id, space, now, seq as i64])?;
+        }
+    }
+    meta_set(&tx, "seq", &(seq + 1).to_be_bytes())?;
+    tx.commit()
+}
+
 /// The activity log: one chain written by the server, signed with its own Ed25519 key.
 pub struct Log {
     pub device: DeviceId,
@@ -263,6 +300,14 @@ impl Log {
     }
 
     pub fn append(&mut self, conn: &Connection, event: &Event) -> rusqlite::Result<u64> {
+        // A change undone after its event was written (the disk full in the middle of a push)
+        // leaves the chain ahead of the file: taken again from what the file holds, or the next
+        // event would not follow the last one kept.
+        let last: i64 =
+            conn.query_row("SELECT coalesce(max(seq), 0) FROM log", [], |r| r.get(0))?;
+        if (last as u64).max(anchor(conn).0) + 1 != self.chain.next_seq() {
+            self.reload(conn)?;
+        }
         let payload = serde_json::to_vec(event).expect("serializable event");
         let rec = self.chain.append(event.at, payload, vec![]);
         let written = conn.execute(

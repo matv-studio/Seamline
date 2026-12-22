@@ -230,3 +230,36 @@ Retours de l'utilisateur sur Cleis 0.5.3 (serveur Windows, organisation venue du
 - Aussi : dossier des données sous Windows, droits donnés au compte par son SID (`whoami /user`) ;
   le nom tiré de USERDOMAIN est inconnu dans une session SSH et `icacls` ne changeait alors rien.
 - En suspens : aucun.
+
+## S-19 — Audit du 22/12/2026 : rechiffrement, sauvegarde remise, sauvegardes sans arrêt
+
+- Demande : « on va lancer un nouvel audit pour cleis et seamline ». Constats lus dans le code,
+  chacun couvert par un essai quand il change une réponse du serveur.
+- Acté :
+  1. Rechiffrer un espace qui tient des fichiers était impossible (corps de 32 Mio, et l'appli
+     n'a plus les octets, S-13) : lignes envoyées par parties (`/v1/spaces/rekey-rows`), mises en
+     place d'un coup. Une ligne changée par un autre membre entre-temps n'est plus écrasée.
+  2. Sauvegarde remise : le compteur des changements revenait en arrière, les applis déjà passées
+     ne voyaient plus rien d'écrit ensuite. `db::restamp` : numéros nouveaux, ce qui a été
+     écrit depuis la sauvegarde est dit effacé. `restore` en ligne de commande : un million de
+     plus (l'ancien fichier peut être sur une autre machine). Les clés des autres ordinateurs
+     d'un membre retiré partent aussi.
+  3. Copie du fichier (sauvegarde automatique, à la main, `/v1/backup`) par une connexion à elle :
+     les requêtes continuent pendant ce temps.
+  4. Journal d'activité : la chaîne reprise du fichier quand un changement est défait après son
+     événement (disque plein) ; élagué chaque jour, plus seulement au démarrage ; lu page par
+     page, déchiffré hors du verrou.
+  5. Rôles : un code pour un autre ordinateur (sans rôle) ou un code périmé empêchait tout
+     changement des rôles.
+  6. Droits : effacer un groupe demande `Manage` (le changer le demandait déjà) ; une session
+     ouverte seulement pour régler la seconde étape ne déplace ni n'efface l'organisation ;
+     l'admin d'une organisation hébergée ne remplace pas le programme du serveur ;
+     l'organisation effacée emporte son dossier Stack et la copie d'avant restauration.
+  7. Pull : les lignes lues une à une jusqu'à 24 Mio (un Go en mémoire possible avant) ; sans les
+     octets des fichiers, ils ne sont même plus lus.
+- Dossier partagé (rejeu) : les règles nouvelles d'acceptation n'y valent pas (chaque copie doit
+  répondre pareil, quelle que soit sa version).
+- En suspens, à l'utilisateur : archive de mise à jour apportée par une appli (S-10) vérifiée
+  contre une somme donnée par la même appli : un compte Admin volé suffit à installer un
+  programme sur le serveur ; une signature des versions le fermerait. Invitations faites par un
+  admin retiré : elles restent valables.

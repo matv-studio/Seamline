@@ -46,6 +46,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/push", post(push))
         .route("/v1/spaces", post(create_space))
         .route("/v1/spaces/rekey", post(rekey))
+        .route("/v1/spaces/rekey-rows", post(rekey_rows))
         .route("/v1/grants", post(grants))
         .route("/v1/admin-keys", post(admin_keys))
         .route("/v1/super-keys", post(super_keys))
@@ -157,6 +158,8 @@ fn reads_only(path: &str) -> bool {
             | "/v1/storage/folders"
             | "/v1/sending/test"
             | "/v1/counters"
+            // Kept aside until the re-encryption itself: nothing changes for anyone.
+            | "/v1/spaces/rekey-rows"
     ) || path.starts_with("/cal/")
 }
 
@@ -229,6 +232,7 @@ async fn move_out(
     caller: Caller,
     Json(req): Json<Moved>,
 ) -> Res<Moved> {
+    caller.full()?;
     if !caller.role.is_super() {
         return Err(ApiErr::forbidden("Only an Admin moves the organization."));
     }
@@ -255,6 +259,7 @@ async fn moved_in(
     caller: Caller,
     Json(req): Json<seamline_proto::org::MovedIn>,
 ) -> Res<seamline_proto::org::MovedIn> {
+    caller.full()?;
     if !caller.role.is_super() {
         return Err(ApiErr::forbidden("Only an Admin moves the organization."));
     }
@@ -1963,6 +1968,7 @@ async fn delete_org(
     caller: Caller,
     Json(req): Json<seamline_proto::org::OrgDelete>,
 ) -> Res<PushReply> {
+    caller.full()?;
     if !caller.role.is_super() {
         return Err(ApiErr::forbidden("Only an Admin deletes the organization."));
     }
@@ -1990,6 +1996,9 @@ async fn delete_org(
         && let Some(dir) = app.config().backups_dir(&app.dir)
     {
         let _ = std::fs::remove_dir_all(dir);
+        // Its Stack written as files (Readable folders), and the copy a restore left.
+        let _ = std::fs::remove_dir_all(app.dir.join(crate::STACK_DIR));
+        let _ = std::fs::remove_file(app.dir.join(format!("{}.before-restore", crate::DB_FILE)));
     }
     let _ = conn.execute_batch("VACUUM;");
     Ok(Json(PushReply::default()))
@@ -2387,22 +2396,35 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
     caller.full()?;
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     let me = caller.id.to_string();
-    let mut st = conn.prepare(&format!(
-        "SELECT {ROW_COLS}, seq FROM records WHERE seq > ?1 AND space IN (SELECT space FROM access WHERE member = ?2) ORDER BY seq LIMIT {PAGE}"
-    ))?;
-    let lazy = req.lazy_blobs;
-    let thin = |mut r: Row| {
-        // 0.5.4: a file's pieces come by `/v1/pieces` when the file is opened.
-        if lazy && r.kind == "blob" {
-            r.sealed = Vec::new();
-        }
-        r
+    // 0.5.4: a file's pieces come by `/v1/pieces` when the file is opened; not even read here.
+    let cols = if req.lazy_blobs {
+        ROW_COLS.replace(
+            "sealed",
+            "CASE WHEN kind = 'blob' THEN x'' ELSE sealed END AS sealed",
+        )
+    } else {
+        ROW_COLS.to_owned()
     };
-    let mut rows: Vec<(Row, u64)> = st
-        .query_map(params![req.since as i64, me], |r| {
-            Ok((thin(row_from(r)?), r.get::<_, i64>(9)? as u64))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let mut st = conn.prepare(&format!(
+        "SELECT {cols}, seq FROM records WHERE seq > ?1 AND space IN (SELECT space FROM access WHERE member = ?2) ORDER BY seq LIMIT {PAGE}"
+    ))?;
+    // S-19: read one by one and stopped at PULL_BYTES (one row at least), never the thousand
+    // rows of a page first: files' pieces made a gigabyte of them on a NAS.
+    let mut rows: Vec<(Row, u64)> = vec![];
+    let mut read = 0usize;
+    let mut cut = false;
+    for r in st.query_map(params![req.since as i64, me], |r| {
+        Ok((row_from(r)?, r.get::<_, i64>(9)? as u64))
+    })? {
+        let r = r?;
+        read += r.0.sealed.len();
+        if !rows.is_empty() && read > seamline_proto::org::PULL_BYTES {
+            cut = true;
+            break;
+        }
+        rows.push(r);
+    }
+    drop(st);
     let mut st = conn.prepare(&format!(
         "SELECT kind, id, seq FROM purged WHERE seq > ?1 AND space IN (SELECT space FROM access WHERE member = ?2) ORDER BY seq LIMIT {PAGE}"
     ))?;
@@ -2412,19 +2434,8 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut upto = db::seq(&conn)?;
-    if rows.len() == PAGE {
+    if cut || rows.len() == PAGE {
         upto = upto.min(rows.last().map_or(upto, |r| r.1));
-    }
-    // D-157: files make big rows; the answer stops at PULL_BYTES (always one row at least).
-    let mut bytes = 0usize;
-    if let Some(cut) = rows.iter().position(|r| {
-        bytes += r.0.sealed.len();
-        bytes > seamline_proto::org::PULL_BYTES
-    }) {
-        let keep = cut.max(1);
-        if keep < rows.len() {
-            upto = upto.min(rows[keep - 1].1);
-        }
     }
     if purged.len() == PAGE {
         upto = upto.min(purged.last().map_or(upto, |p| p.2));
@@ -2446,11 +2457,11 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
         }
         let (k0, i0) = after.take().unwrap_or_default();
         let mut st = conn.prepare(&format!(
-            "SELECT {ROW_COLS} FROM records WHERE space = ?1 AND (kind > ?2 OR (kind = ?2 AND id > ?3)) ORDER BY kind, id"
+            "SELECT {cols} FROM records WHERE space = ?1 AND (kind > ?2 OR (kind = ?2 AND id > ?3)) ORDER BY kind, id"
         ))?;
         let mut stopped = None;
         for r in st.query_map(params![s.to_string(), k0, i0], row_from)? {
-            let r = thin(r?);
+            let r = r?;
             if out.iter().any(|o| o.kind == r.kind && o.id == r.id) {
                 continue;
             }
@@ -2652,6 +2663,11 @@ async fn push(
             continue;
         };
         if !caller.role.can(Perm::Delete)
+            // S-19: the members' groups are made, changed and erased by admins only (the
+            // replays of a shared folder keep the rule every copy knew).
+            || (kind == "group"
+                && !caller.role.can(Perm::Manage)
+                && crate::local::replaying().is_none())
             || !has_key(&conn, ex.space, caller.id)?
             || (!caller.role.is_admin() && no_edit(&conn, ex.space, caller.id)?)
         {
@@ -2859,18 +2875,49 @@ async fn rekey(
     if req.mode == SpaceMode::Standard && req.org_wrapped.is_none() {
         return Err(ApiErr::bad("A Standard space needs its recovery copy."));
     }
-    let mut st = conn.prepare("SELECT kind, id FROM records WHERE space = ?1")?;
-    let present: BTreeSet<(String, String)> = st
-        .query_map([req.space.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?
+    let space = req.space.to_string();
+    let changed_meanwhile = || ApiErr::bad("The space changed meanwhile; try again.");
+    let mut st = conn.prepare("SELECT kind, id, changed FROM records WHERE space = ?1")?;
+    let present: BTreeMap<(String, String), i64> = st
+        .query_map([&space], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let sent: BTreeSet<(String, String)> = req
+    let mut sent: BTreeMap<(String, String), i64> = req
         .rows
         .iter()
         .filter(|r| r.space == req.space)
-        .map(|r| (r.kind.clone(), r.id.clone()))
+        .map(|r| ((r.kind.clone(), r.id.clone()), r.changed))
         .collect();
-    if present != sent || sent.len() != req.rows.len() {
-        return Err(ApiErr::bad("The space changed meanwhile; try again."));
+    if sent.len() != req.rows.len() {
+        return Err(changed_meanwhile());
+    }
+    // S-19: the rows sent before, in parts, by this member for this key.
+    let mut staged = vec![];
+    if req.staged {
+        let mut st = conn.prepare(
+            "SELECT kind, id, changed FROM rekey_rows WHERE space = ?1 AND key_gen = ?2 AND member = ?3",
+        )?;
+        staged = st
+            .query_map(params![&space, req.key_gen, caller.id.to_string()], |r| {
+                Ok(((r.get(0)?, r.get(1)?), r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<((String, String), i64)>>>()?;
+        for (k, changed) in &staged {
+            if sent.insert(k.clone(), *changed).is_some() {
+                return Err(changed_meanwhile());
+            }
+        }
+    }
+    if present.len() != sent.len() || !present.keys().eq(sent.keys()) {
+        return Err(changed_meanwhile());
+    }
+    // S-19: a row another member changed since the caller read it would be put back as it was
+    // (the replays of a shared folder keep the rule every copy knew).
+    if crate::local::replaying().is_none()
+        && present
+            .iter()
+            .any(|(k, at)| sent.get(k).is_none_or(|c| c < at))
+    {
+        return Err(changed_meanwhile());
     }
     let tx = conn.unchecked_transaction()?;
     for r in &req.rows {
@@ -2880,6 +2927,16 @@ async fn rekey(
             params![r.kind, r.id, r.sealed, req.key_gen, seq as i64, r.changed, r.rev],
         )?;
     }
+    for ((kind, id), _) in &staged {
+        let seq = db::next_seq(&conn)?;
+        conn.execute(
+            "UPDATE records SET (sealed, changed, rev) =
+               (SELECT x.sealed, x.changed, x.rev FROM rekey_rows x WHERE x.space = ?1 AND x.kind = ?2 AND x.id = ?3),
+               key_gen = ?4, seq = ?5 WHERE kind = ?2 AND id = ?3",
+            params![&space, kind, id, req.key_gen, seq as i64],
+        )?;
+    }
+    conn.execute("DELETE FROM rekey_rows WHERE space = ?1", [&space])?;
     // Earlier versions are sealed with the old key, which members no longer keep.
     conn.execute(
         "DELETE FROM versions WHERE space = ?1",
@@ -2915,6 +2972,47 @@ async fn rekey(
     Ok(Json(PushReply {
         seq: db::seq(&conn)?,
         refused: vec![],
+        ..Default::default()
+    }))
+}
+
+/// S-19: part of a space's rows sealed with its next key, kept aside until `/v1/spaces/rekey`
+/// (`staged`) puts them all in place: a space that holds files is larger than a request.
+async fn rekey_rows(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<RekeyRows>,
+) -> Res<PushReply> {
+    caller.can(Perm::Manage)?;
+    if crate::local::replaying().is_some() {
+        return Err(ApiErr::bad("A shared folder takes a space in one go."));
+    }
+    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(cur) = key_gen(&conn, req.space)? else {
+        return Err(ApiErr::not_found("No such space."));
+    };
+    if !has_key(&conn, req.space, caller.id)? {
+        return Err(ApiErr::forbidden("You do not hold this space's key."));
+    }
+    guard_reserved(&conn, &caller, req.space)?;
+    if req.key_gen != cur + 1 || req.rows.iter().any(|r| r.space != req.space) {
+        return Err(ApiErr::bad("The space changed meanwhile; try again."));
+    }
+    let (space, me) = (req.space.to_string(), caller.id.to_string());
+    let tx = conn.unchecked_transaction()?;
+    if req.first {
+        conn.execute("DELETE FROM rekey_rows WHERE space = ?1", [&space])?;
+    }
+    for r in &req.rows {
+        conn.execute(
+            "INSERT OR REPLACE INTO rekey_rows(space, kind, id, member, key_gen, sealed, rev, changed, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![&space, r.kind, r.id, &me, req.key_gen, r.sealed, r.rev, r.changed, now()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(Json(PushReply {
+        seq: db::seq(&conn)?,
         ..Default::default()
     }))
 }
@@ -3784,10 +3882,20 @@ async fn set_roles(
     }
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     let ids: BTreeSet<&str> = req.iter().map(|r| r.id.as_str()).collect();
-    let mut st = conn
-        .prepare("SELECT role FROM members WHERE revoked IS NULL UNION SELECT role FROM invites")?;
+    // S-19: a code for another computer names no role, one out of date gives none: they do not
+    // hold the roles any more (no role could be changed once such a code had been made).
+    let mut st = conn.prepare(
+        "SELECT role FROM members WHERE revoked IS NULL
+         UNION SELECT role FROM invites WHERE role != '' AND expires > ?1",
+    )?;
+    // The replays of a shared folder keep the rule every copy knew.
+    let from = if crate::local::replaying().is_some() {
+        0
+    } else {
+        now()
+    };
     let used: Vec<String> = st
-        .query_map([], |r| r.get(0))?
+        .query_map([from], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     if used.iter().any(|u| !ids.contains(u.as_str())) {
         return Err(ApiErr::bad(
@@ -3863,19 +3971,31 @@ async fn report(
     Ok(Json(PushReply::default()))
 }
 
-fn events(conn: &Connection) -> rusqlite::Result<Vec<Event>> {
-    let mut st = conn.prepare("SELECT record FROM log ORDER BY seq DESC")?;
-    let out = st
-        .query_map([], |r| r.get::<_, String>(0))?
-        .filter_map(|r| r.ok())
-        .filter_map(|s| serde_json::from_str::<seamline_proto::journal::Record>(&s).ok())
-        .filter_map(|r| {
-            let mut e: Event = serde_json::from_slice(&r.payload).ok()?;
-            e.seq = r.seq;
-            Some(e)
-        })
-        .collect();
-    Ok(out)
+/// The log's lines, newest first, from `after` on and older than `before`; at most `limit`.
+fn log_lines(
+    conn: &Connection,
+    after: Option<i64>,
+    before: Option<u64>,
+    limit: Option<usize>,
+) -> rusqlite::Result<Vec<String>> {
+    let mut st = conn
+        .prepare("SELECT record FROM log WHERE at >= ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3")?;
+    st.query_map(
+        params![
+            after.unwrap_or(i64::MIN),
+            before.map_or(i64::MAX, |b| i64::try_from(b).unwrap_or(i64::MAX)),
+            limit.map_or(-1, |l| l as i64)
+        ],
+        |r| r.get(0),
+    )?
+    .collect()
+}
+
+fn event_in(line: &str) -> Option<Event> {
+    let r: seamline_proto::journal::Record = serde_json::from_str(line).ok()?;
+    let mut e: Event = serde_json::from_slice(&r.payload).ok()?;
+    e.seq = r.seq;
+    Some(e)
 }
 
 async fn query_log(
@@ -3896,16 +4016,34 @@ async fn query_log(
             .filter_map(|s| s.parse().ok().map(SpaceId))
             .collect()
     };
-    let all: Vec<Event> = events(&conn)?
-        .into_iter()
+    let limit = q.limit.clamp(1, 5000) as usize;
+    // S-19: the lines read, then opened once the file is free for the others (a long log takes
+    // seconds on a NAS); only the page asked for when nothing is filtered inside them.
+    let plain = q.member.is_none() && q.action.is_none() && q.space.is_none() && hidden.is_empty();
+    if plain {
+        let total: i64 = conn.query_row(
+            "SELECT count(*) FROM log WHERE at >= ?1",
+            [q.after.unwrap_or(i64::MIN)],
+            |r| r.get(0),
+        )?;
+        let lines = log_lines(&conn, q.after, q.before, Some(limit))?;
+        drop(conn);
+        return Ok(Json(LogPage {
+            events: lines.iter().filter_map(|l| event_in(l)).collect(),
+            total: total as u64,
+        }));
+    }
+    let lines = log_lines(&conn, q.after, None, None)?;
+    drop(conn);
+    let all: Vec<Event> = lines
+        .iter()
+        .filter_map(|l| event_in(l))
         .filter(|e| e.space.is_none_or(|s| !hidden.contains(&s)))
         .filter(|e| q.member.is_none() || e.member == q.member)
         .filter(|e| q.action.is_none() || Some(e.action) == q.action)
         .filter(|e| q.space.is_none() || e.space == q.space)
-        .filter(|e| q.after.is_none_or(|a| e.at >= a))
         .collect();
     let total = all.len() as u64;
-    let limit = q.limit.clamp(1, 5000) as usize;
     let events = all
         .into_iter()
         .filter(|e| q.before.is_none_or(|b| e.seq < b))
@@ -3928,10 +4066,14 @@ async fn verify_log(State(app): State<Arc<App>>, caller: Caller) -> Res<Integrit
 
 // ---------- Backups ----------
 
-fn snapshot(conn: &Connection, dir: &std::path::Path) -> Result<Vec<u8>, ApiErr> {
-    let tmp = dir.join(format!("snapshot-{}.db", uuid::Uuid::new_v4()));
-    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()])?;
-    let bytes = std::fs::read(&tmp).map_err(|e| ApiErr::bad(&e.to_string()));
+fn snapshot(app: &App) -> Result<Vec<u8>, ApiErr> {
+    let tmp = app
+        .dir
+        .join(format!("snapshot-{}.db", uuid::Uuid::new_v4()));
+    let made = app.copy_into(&tmp);
+    let bytes = made
+        .map_err(ApiErr::from)
+        .and_then(|()| std::fs::read(&tmp).map_err(|e| ApiErr::bad(&e.to_string())));
     let _ = std::fs::remove_file(&tmp);
     bytes
 }
@@ -3940,9 +4082,11 @@ fn snapshot(conn: &Connection, dir: &std::path::Path) -> Result<Vec<u8>, ApiErr>
 /// the members' authenticator keys: the app seals it with the backup key before keeping it).
 async fn backup(State(app): State<Arc<App>>, caller: Caller) -> Result<Vec<u8>, ApiErr> {
     caller.can(Perm::Backups)?;
-    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
-    app.record(&conn, caller.event(Action::BackedUp))?;
-    snapshot(&conn, &app.dir)
+    {
+        let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+        app.record(&conn, caller.event(Action::BackedUp))?;
+    }
+    snapshot(&app)
 }
 
 /// Puts back a copy made by `backup` (same organization only). The current file is kept beside
@@ -4003,6 +4147,12 @@ pub(crate) fn restore_bytes(app: &Arc<App>, caller: &Caller, body: &[u8]) -> Res
         .collect::<Result<_, _>>()?;
     let path = app.dir.join(crate::DB_FILE);
     let keep = app.dir.join(format!("{}.before-restore", crate::DB_FILE));
+    // S-19: what was written since the backup, and how far the change numbers went.
+    let was = db::seq(&conn)?;
+    let known: Vec<(String, String, String)> = conn
+        .prepare("SELECT kind, id, space FROM records")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
     // Close the current connection before the files move.
     let placeholder = Connection::open_in_memory()?;
     let old = std::mem::replace(&mut *conn, placeholder);
@@ -4023,6 +4173,9 @@ pub(crate) fn restore_bytes(app: &Arc<App>, caller: &Caller, body: &[u8]) -> Res
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .reload(&conn)?;
+    if crate::local::replaying().is_none() {
+        db::restamp(&conn, was, &known, now())?;
+    }
     let mut kept_out = 0;
     for (id, at) in &removed {
         let back = conn.execute(
@@ -4038,6 +4191,10 @@ pub(crate) fn restore_bytes(app: &Arc<App>, caller: &Caller, body: &[u8]) -> Res
                 let m = MemberId(uuid);
                 let spaces = spaces_of(&conn, m)?;
                 drop_access(&conn, m, &spaces)?;
+            }
+            // Their other computers' keys (their copies go with them) and their waiting groups.
+            for t in ["member_keys", "join_groups"] {
+                conn.execute(&format!("DELETE FROM {t} WHERE member = ?1"), [id])?;
             }
         }
     }
@@ -4482,6 +4639,7 @@ async fn escrow(
     caller: Caller,
     Json(req): Json<seamline_proto::org::Escrow>,
 ) -> Res<PushReply> {
+    caller.full()?;
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     if !is_reserved(&conn, req.space)? {
         return Err(ApiErr::bad("Only a reserved space has this copy."));
@@ -4567,6 +4725,7 @@ async fn update_server(
     if crate::local::replaying().is_some() {
         return Err(ApiErr::bad("A shared folder has no server to update."));
     }
+    own_server(&app)?;
     let v = req.version.trim().trim_start_matches('v').to_owned();
     if v.is_empty()
         || !v
@@ -4603,6 +4762,7 @@ async fn update_server_given(
     if crate::local::replaying().is_some() {
         return Err(ApiErr::bad("A shared folder has no server to update."));
     }
+    own_server(&app)?;
     let v = q.version.trim().trim_start_matches('v').to_owned();
     let fine = |x: &str| {
         !x.is_empty()
@@ -4618,6 +4778,18 @@ async fn update_server_given(
     note_update(&app, &caller, &v);
     crate::selfupdate::start_given(v, q.name, q.sum, body.to_vec());
     Ok(Json(crate::selfupdate::status()))
+}
+
+/// S-19: the program is the whole server's: the admins of an organization it hosts (S-08) do not
+/// replace it.
+fn own_server(app: &App) -> Result<(), ApiErr> {
+    if app.prefix.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiErr::forbidden(
+            "This server is updated by the admins of its own organization.",
+        ))
+    }
 }
 
 /// 0.5.8: an update asked, in the server's log (the start that follows says it is done).

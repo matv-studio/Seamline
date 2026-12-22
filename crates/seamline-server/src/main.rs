@@ -412,6 +412,11 @@ fn restore(data: &Path, file: &Path) -> Result<(), ServerError> {
         let conn = rusqlite::Connection::open(&path)?;
         db::meta_del(&conn, seamline_server::MOVED_TO)?;
         db::meta_set_json(&conn, seamline_server::HERE_SINCE, &seamline_proto::now())?;
+        // S-19: numbers past any this organization gave since the copy was made, so that every
+        // app reads it all again (the file before may be on another machine).
+        db::configure(&conn)?;
+        let from = db::seq(&conn)? + 1_000_000;
+        db::restamp(&conn, from, &[], seamline_proto::now())?;
     }
     println!("Restored. Start the server again.");
     Ok(())

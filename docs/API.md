@@ -12,6 +12,11 @@ son étiquette. Détails et raisons : `docs/DECISIONS.md`.
 | `NewSpace.only` | `Option<String>` : l'usage d'un espace unique (`calendar`, `unfiled`, `admins`… : 1 à 32 lettres minuscules, chiffres ou points) ; refusé `409 only_one` quand un autre espace le tient déjà | Le donner à la création ; sur `only_one`, prendre l'espace de `State.only`. Ajouter `only: None` aux constructions. |
 | `State.only` | `BTreeMap<String, SpaceId>` : quel espace tient chaque usage | Toujours employer cet espace pour l'usage. |
 | `POST /v1/spaces/only` | Nouvelle écriture (droit `Manage`, clé de l'espace) `OnlySpace {only, space}` → `OnlySpace` : nomme l'espace d'un usage pour une organisation d'avant 0.5.10 ; le premier nommé reste, la réponse dit lequel | Une fois par usage absent de `State.only`. |
+| `POST /v1/spaces/rekey-rows` | Nouvelle écriture (droit `Manage`, clé de l'espace) `RekeyRows {space, key_gen, first, rows}` : une partie des lignes d'un espace, scellées avec sa prochaine clé, gardées de côté (S-19) ; `first` retire ce qu'un essai précédent a laissé. Pas dans un dossier partagé. | Envoyer un espace qui tient des fichiers par parties de 16 Mio au plus, puis `/v1/spaces/rekey` avec `staged: true` et le reste. `404` / `405` : serveur plus ancien, tout dans une requête. |
+| `Rekey.staged` | Les autres lignes ont été envoyées avant | Ajouter `staged: false` aux constructions. |
+| `POST /v1/spaces/rekey` | Refusé (« The space changed meanwhile ») aussi quand une ligne du serveur est plus récente que celle envoyée | Synchroniser, puis recommencer. |
+| `POST /v1/restore` | Les lignes reviennent avec de nouveaux numéros de changement, celles écrites depuis la sauvegarde partent dans `Changes.purged` | Rien : la synchronisation suivante donne l'état restauré. |
+| `POST /v1/server-update`, `/v1/server-update/archive` | Refusés (`forbidden`) à une organisation hébergée (`/o/<nom>`) | Rien. |
 | `POST /v1/spaces/delete` | Refusé (`forbidden`) pour l'espace `calendar` et l'espace `admins` (`KEPT_SPACES`) : ils tiennent ce que toute l'organisation partage | Ne pas proposer Supprimer pour eux. |
 
 ## v0.5.9 (21/12/2026)
