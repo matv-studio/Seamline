@@ -261,7 +261,19 @@ Retours de l'utilisateur sur Cleis 0.5.3 (serveur Windows, organisation venue du
      chaque démarrage de chaque appli, mesuré 0,25 s par Go même en mémoire).
 - Dossier partagé (rejeu) : les règles nouvelles d'acceptation n'y valent pas (chaque copie doit
   répondre pareil, quelle que soit sa version).
-- En suspens, à l'utilisateur : archive de mise à jour apportée par une appli (S-10) vérifiée
-  contre une somme donnée par la même appli : un compte Admin volé suffit à installer un
-  programme sur le serveur ; une signature des versions le fermerait. Invitations faites par un
-  admin retiré : elles restent valables.
+- Tranché par l'utilisateur le 22/12/2026 : archive de mise à jour apportée par une appli (S-10),
+  laissée telle quelle (pas de signature des versions) ; invitations d'un admin retiré : S-20.
+
+## S-20 — Sauvegardes sans limite de taille, invitations d'un membre retiré (22/12/2026)
+
+- Demande : réponses de l'utilisateur aux points 5 et 7 de l'audit (Cleis D-312).
+- Acté :
+  1. La limite de 256 Mio venait de ce que la sauvegarde était tenue entière en mémoire, sur le
+     serveur et dans l'appli, pour la lire comme pour la remettre. Elle passe maintenant du
+     disque au réseau par morceaux dans les deux sens ; le droit de restaurer est vérifié avant
+     d'écrire quoi que ce soit. Seule borne : la place libre sur le disque du serveur.
+  2. Retirer un membre annule les invitations qu'il avait faites et les codes pour un autre
+     ordinateur, faits par lui ou pour lui ; ceux des membres déjà retirés partent au nettoyage
+     du jour. Le journal du serveur dit combien. Un dossier partagé garde l'ancienne règle
+     (toutes les copies rejouent pareil).
+- En suspens : aucun.

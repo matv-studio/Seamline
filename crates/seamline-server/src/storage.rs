@@ -286,10 +286,9 @@ pub async fn file(
     Ax(app): Ax<Arc<App>>,
     caller: Caller,
     Query(q): Query<BackupName>,
-) -> Result<Vec<u8>, ApiErr> {
+) -> Result<axum::response::Response, ApiErr> {
     caller.can(Perm::Backups)?;
-    let p = named(&app, &q.name)?;
-    std::fs::read(p).map_err(|e| ApiErr::bad(&e.to_string()))
+    crate::api::send_backup(&named(&app, &q.name)?)
 }
 
 /// Restore…: one of the server's own backups put back (as `/v1/restore`).
@@ -299,8 +298,7 @@ pub async fn restore_named(
     Json(q): Json<BackupName>,
 ) -> Res<PushReply> {
     let p = named(&app, &q.name)?;
-    let bytes = std::fs::read(p).map_err(|e| ApiErr::bad(&e.to_string()))?;
-    crate::api::restore_bytes(&app, &caller, &bytes)
+    crate::api::restore_backup(&app, &caller, &p)
 }
 
 pub async fn delete(

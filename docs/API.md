@@ -16,6 +16,8 @@ son étiquette. Détails et raisons : `docs/DECISIONS.md`.
 | `Rekey.staged` | Les autres lignes ont été envoyées avant | Ajouter `staged: false` aux constructions. |
 | `POST /v1/spaces/rekey` | Refusé (« The space changed meanwhile ») aussi quand une ligne du serveur est plus récente que celle envoyée | Synchroniser, puis recommencer. |
 | `POST /v1/restore` | Les lignes reviennent avec de nouveaux numéros de changement, celles écrites depuis la sauvegarde partent dans `Changes.purged` | Rien : la synchronisation suivante donne l'état restauré. |
+| `POST /v1/restore`, `GET /v1/backup`, `GET /v1/storage/file` | Plus de limite de taille : envoyés et reçus au fil de l'eau (S-20 ; 256 Mio au plus avant). Longueur toujours donnée | `Client::upload` et `Client::download` (fichier à fichier) ; `Client::send` garde sa limite de 256 Mio pour une réponse. |
+| `POST /v1/members/revoke` | Annule aussi les invitations faites par le membre retiré (S-20) ; pas dans un dossier partagé | Rien : elles sortent de `State.invites`. |
 | `POST /v1/server-update`, `/v1/server-update/archive` | Refusés (`forbidden`) à une organisation hébergée (`/o/<nom>`) | Rien. |
 | `POST /v1/spaces/delete` | Refusé (`forbidden`) pour l'espace `calendar` et l'espace `admins` (`KEPT_SPACES`) : ils tiennent ce que toute l'organisation partage | Ne pas proposer Supprimer pour eux. |
 

@@ -209,6 +209,71 @@ impl Client {
         if let Some(l) = &self.local {
             return Ok(l.0.send(method, path, body.unwrap_or_default()));
         }
+        let body = body.unwrap_or_default();
+        let (r, cert) = self.exchange(method, path, &mut &body[..], body.len() as u64)?;
+        read_response(r, cert)
+    }
+
+    /// S-20: `len` bytes of `from` sent as they are read (a backup put back, whatever its
+    /// size); the answer whole.
+    pub fn upload(&self, path: &str, from: &mut dyn Read, len: u64) -> Result<Response, NetError> {
+        if let Some(l) = &self.local {
+            let mut all = vec![];
+            from.read_to_end(&mut all)
+                .map_err(|e| NetError::Bad(e.to_string()))?;
+            return Ok(l.0.send("POST", path, &all));
+        }
+        let (r, cert) = self.exchange("POST", path, from, len)?;
+        read_response(r, cert)
+    }
+
+    /// S-20: the answer written to `to` as it comes, whatever its size. Gives its length.
+    pub fn download(&self, path: &str, to: &mut dyn Write) -> Result<u64, NetError> {
+        let io = |e: std::io::Error| NetError::Bad(e.to_string());
+        if let Some(l) = &self.local {
+            let r = l.0.send("GET", path, &[]);
+            if !(200..300).contains(&r.status) {
+                return Err(refused(&r));
+            }
+            to.write_all(&r.body).map_err(io)?;
+            return Ok(r.body.len() as u64);
+        }
+        let (mut r, cert) = self.exchange("GET", path, &mut std::io::empty(), 0)?;
+        let head = read_head(&mut r)?;
+        if !(200..300).contains(&head.status) {
+            return Err(refused(&read_body(r, cert, head)?));
+        }
+        let mut line = String::new();
+        let mut total = 0u64;
+        if head.chunked {
+            loop {
+                line.clear();
+                r.read_line(&mut line).map_err(io)?;
+                let size = chunk_size(&line)?;
+                if size == 0 {
+                    return Ok(total);
+                }
+                copy_exact(&mut r, to, size as u64)?;
+                total += size as u64;
+                line.clear();
+                r.read_line(&mut line).map_err(io)?;
+            }
+        }
+        let n = head
+            .length
+            .ok_or_else(|| NetError::Bad("answer without a length".into()))? as u64;
+        copy_exact(&mut r, to, n)?;
+        Ok(n)
+    }
+
+    /// Connects, sends one request with a body of `len` bytes; the answer is still to read.
+    fn exchange(
+        &self,
+        method: &str,
+        path: &str,
+        body: &mut dyn Read,
+        len: u64,
+    ) -> Result<(Answer, [u8; 32]), NetError> {
         let provider = provider();
         let verifier = Arc::new(Pinned {
             trust: self.trust.clone(),
@@ -238,30 +303,36 @@ impl Client {
         tcp.set_write_timeout(Some(self.timeout)).ok();
         let mut tls = StreamOwned::new(conn, tcp);
 
-        let body = body.unwrap_or_default();
         let mut head = format!(
-            "{method} {prefix}{path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: Seamline/{}\r\nAccept: application/json\r\nContent-Length: {}\r\n",
-            hostport,
+            "{method} {prefix}{path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\nUser-Agent: Seamline/{}\r\nAccept: application/json\r\nContent-Length: {len}\r\n",
             env!("CARGO_PKG_VERSION"),
-            body.len()
         );
-        if !body.is_empty() {
+        if len > 0 {
             head.push_str("Content-Type: application/json\r\n");
         }
         if let Some(t) = &self.token {
             head.push_str(&format!("Authorization: Bearer {t}\r\n"));
         }
         head.push_str("\r\n");
-        let written = tls
-            .write_all(head.as_bytes())
-            .and_then(|_| tls.write_all(body))
-            .and_then(|_| tls.flush());
+        let written = tls.write_all(head.as_bytes()).and_then(|_| {
+            let mut buf = vec![0u8; 256 * 1024];
+            let mut left = len;
+            while left > 0 {
+                let n = body.read(&mut buf[..left.min(256 * 1024) as usize])?;
+                if n == 0 {
+                    return Err(std::io::Error::other("the file ended before its length"));
+                }
+                tls.write_all(&buf[..n])?;
+                left -= n as u64;
+            }
+            tls.flush()
+        });
         let seen = verifier.seen.lock().ok().and_then(|s| *s);
         if let Err(e) = written {
             return Err(tls_error(e, seen.is_some_and(|h| !self.trust.accepts(&h))));
         }
         let cert = seen.ok_or_else(|| NetError::Tls("no certificate".into()))?;
-        read_response(BufReader::new(tls), cert)
+        Ok((BufReader::new(tls), cert))
     }
 
     /// D-174: one request with headers of one's own (WebDAV on a NAS): `path` from the
@@ -399,14 +470,19 @@ fn decode<R: DeserializeOwned>(r: Response) -> Result<R, NetError> {
     if (200..300).contains(&r.status) {
         serde_json::from_slice(&r.body).map_err(|e| NetError::Bad(e.to_string()))
     } else {
-        let e = serde_json::from_slice::<ApiError>(&r.body).unwrap_or(ApiError {
-            error: "http".into(),
-            message: format!("HTTP {}", r.status),
-            pin_length: None,
-            password: false,
-        });
-        Err(NetError::Api(r.status, e))
+        Err(refused(&r))
     }
+}
+
+/// What a refusal says.
+fn refused(r: &Response) -> NetError {
+    let e = serde_json::from_slice::<ApiError>(&r.body).unwrap_or(ApiError {
+        error: "http".into(),
+        message: format!("HTTP {}", r.status),
+        pin_length: None,
+        password: false,
+    });
+    NetError::Api(r.status, e)
 }
 
 fn tls_error(e: std::io::Error, untrusted: bool) -> NetError {
@@ -450,11 +526,32 @@ fn read_response<R: Read>(r: BufReader<R>, cert: [u8; 32]) -> Result<Response, N
     read_response_of(r, cert, false)
 }
 
-fn read_response_of<R: Read>(
-    mut r: BufReader<R>,
-    cert: [u8; 32],
-    no_body: bool,
-) -> Result<Response, NetError> {
+type Answer = BufReader<StreamOwned<ClientConnection, TcpStream>>;
+
+/// The first lines of an answer.
+struct Head {
+    status: u16,
+    length: Option<usize>,
+    chunked: bool,
+    etag: Option<String>,
+}
+
+fn chunk_size(line: &str) -> Result<usize, NetError> {
+    usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16)
+        .map_err(|_| NetError::Bad("chunk size".into()))
+}
+
+/// `n` bytes of `r` written to `to`; an answer cut before its end is an error.
+fn copy_exact(r: &mut impl Read, to: &mut dyn Write, n: u64) -> Result<(), NetError> {
+    let got = std::io::copy(&mut r.take(n), to).map_err(|e| NetError::Bad(e.to_string()))?;
+    if got == n {
+        Ok(())
+    } else {
+        Err(NetError::Bad("the answer was cut".into()))
+    }
+}
+
+fn read_head<R: Read>(r: &mut BufReader<R>) -> Result<Head, NetError> {
     let io = |e: std::io::Error| NetError::Bad(e.to_string());
     let mut line = String::new();
     r.read_line(&mut line).map_err(io)?;
@@ -463,9 +560,12 @@ fn read_response_of<R: Read>(
         .nth(1)
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| NetError::Bad(format!("status line {line:?}")))?;
-    let mut length = None;
-    let mut chunked = false;
-    let mut etag = None;
+    let mut head = Head {
+        status,
+        length: None,
+        chunked: false,
+        etag: None,
+    };
     loop {
         line.clear();
         if r.read_line(&mut line).map_err(io)? == 0 {
@@ -478,29 +578,47 @@ fn read_response_of<R: Read>(
         if let Some((k, v)) = l.split_once(':') {
             let v = v.trim();
             if k.eq_ignore_ascii_case("content-length") {
-                length = v.parse::<usize>().ok();
+                head.length = v.parse::<usize>().ok();
             } else if k.eq_ignore_ascii_case("transfer-encoding") {
-                chunked = v.eq_ignore_ascii_case("chunked");
+                head.chunked = v.eq_ignore_ascii_case("chunked");
             } else if k.eq_ignore_ascii_case("etag") {
-                etag = Some(v.to_owned());
+                head.etag = Some(v.to_owned());
             }
         }
     }
-    let mut body = vec![];
-    if no_body || status == 204 || status == 304 {
+    Ok(head)
+}
+
+fn read_response_of<R: Read>(
+    mut r: BufReader<R>,
+    cert: [u8; 32],
+    no_body: bool,
+) -> Result<Response, NetError> {
+    let head = read_head(&mut r)?;
+    if no_body || head.status == 204 || head.status == 304 {
         return Ok(Response {
-            status,
-            body,
+            status: head.status,
+            body: vec![],
             cert,
-            etag,
+            etag: head.etag,
         });
     }
-    if chunked {
+    read_body(r, cert, head)
+}
+
+fn read_body<R: Read>(
+    mut r: BufReader<R>,
+    cert: [u8; 32],
+    head: Head,
+) -> Result<Response, NetError> {
+    let io = |e: std::io::Error| NetError::Bad(e.to_string());
+    let mut line = String::new();
+    let mut body = vec![];
+    if head.chunked {
         loop {
             line.clear();
             r.read_line(&mut line).map_err(io)?;
-            let size = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16)
-                .map_err(|_| NetError::Bad("chunk size".into()))?;
+            let size = chunk_size(&line)?;
             if size == 0 {
                 break;
             }
@@ -513,7 +631,7 @@ fn read_response_of<R: Read>(
             line.clear();
             r.read_line(&mut line).map_err(io)?;
         }
-    } else if let Some(n) = length {
+    } else if let Some(n) = head.length {
         if n > MAX_BODY {
             return Err(NetError::Bad("answer too large".into()));
         }
@@ -524,10 +642,10 @@ fn read_response_of<R: Read>(
         let _ = r.take(MAX_BODY as u64).read_to_end(&mut body);
     }
     Ok(Response {
-        status,
+        status: head.status,
         body,
         cert,
-        etag,
+        etag: head.etag,
     })
 }
 

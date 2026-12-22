@@ -970,6 +970,34 @@ fn organization_flow() {
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     lea.sign_in(None).unwrap();
     assert_eq!(lea.state().spaces[0].key_gen, 2);
+    // S-20: the same as files, read and sent as they go; more than 256 MiB is read whole (then
+    // refused here, being nothing), and nothing is left on the server's disk.
+    admin_rest.token = lea.client.token.clone();
+    let mut copy = vec![];
+    let n = admin_rest.download("/v1/backup", &mut copy).unwrap();
+    assert_eq!(n as usize, copy.len());
+    assert!(copy.starts_with(b"SQLite format 3"));
+    let r = admin_rest
+        .upload("/v1/restore", &mut &copy[..], copy.len() as u64)
+        .unwrap();
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    lea.sign_in(None).unwrap();
+    admin_rest.token = lea.client.token.clone();
+    let big = 260u64 << 20;
+    let r = admin_rest
+        .upload("/v1/restore", &mut std::io::repeat(1), big)
+        .unwrap();
+    assert_ne!(r.status, 413);
+    assert!(r.status >= 400);
+    let left: Vec<_> = std::fs::read_dir(&srv.dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("restore-") || n.starts_with("snapshot-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    let e = admin_rest.download("/v1/none", &mut vec![]).unwrap_err();
+    assert!(matches!(e, NetError::Api(404, _)), "{e}");
     // Audit S-18: a copy whose activity log was changed is refused.
     let tampered = {
         let f = tempdir().join("copy.db");
@@ -2402,6 +2430,46 @@ fn removed_member_joins_again_and_is_purged() {
         .client
         .call("/v1/members/revoke", &IdOnly { id: sam.member.0 })
         .unwrap();
+    // S-20: the invitations a removed admin made go with them; the others stay.
+    {
+        let code = app
+            .invite("Ana", "ana@example-studio.com", SUPER_ADMIN)
+            .unwrap();
+        let (a, s) = keys();
+        let mut ana = join_with(&srv.addr, &code, "Ana", "ana@example-studio.com", a, s).unwrap();
+        ana.sign_in(None).unwrap();
+        let made = |by: &Person, name: &str| -> String {
+            by.client
+                .call::<_, InviteReply>(
+                    "/v1/invites",
+                    &NewInvite {
+                        name: name.into(),
+                        email: format!("{name}@example-studio.com"),
+                        role: "member".into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .code
+        };
+        let hers = made(&ana, "tom");
+        let mine = made(&lea, "eva");
+        let _: PushReply = lea
+            .client
+            .call("/v1/members/revoke", &IdOnly { id: ana.member.0 })
+            .unwrap();
+        let invites = lea.state().invites;
+        assert_eq!(invites.len(), 1, "{invites:?}");
+        assert_eq!(invites[0].name, "eva");
+        let (a, s) = keys();
+        assert!(join_with(&srv.addr, &hers, "Tom", "tom@example-studio.com", a, s).is_err());
+        let (a, s) = keys();
+        let eva = join_with(&srv.addr, &mine, "Eva", "eva@example-studio.com", a, s).unwrap();
+        let _: PushReply = lea
+            .client
+            .call("/v1/members/revoke", &IdOnly { id: eva.member.0 })
+            .unwrap();
+    }
     // The same vault again: a new member.
     let again = app
         .invite("Sam", "sam@example-studio.com", "member")

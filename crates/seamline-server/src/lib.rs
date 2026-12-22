@@ -764,6 +764,14 @@ impl App {
             "DELETE FROM invites WHERE expires < ?1",
             [now - 30 * 86_400],
         );
+        // S-20: those left by members removed before their codes went with them.
+        if crate::local::replaying().is_none() {
+            let _ = conn.execute(
+                "DELETE FROM invites WHERE created_by IN (SELECT id FROM members WHERE revoked IS NOT NULL)
+                    OR member IN (SELECT id FROM members WHERE revoked IS NOT NULL)",
+                [],
+            );
+        }
     }
 
     /// Keeps verification codes in `outbox` instead of sending them (tests).

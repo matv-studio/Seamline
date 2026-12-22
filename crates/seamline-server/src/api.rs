@@ -117,7 +117,7 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route(
             "/v1/restore",
-            post(restore).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+            post(restore).layer(DefaultBodyLimit::disable()),
         )
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(axum::middleware::from_fn_with_state(app.clone(), changes))
@@ -3567,6 +3567,25 @@ async fn update_member(
     Ok(Json(view(&conn, &m)?))
 }
 
+/// S-20: the codes a removed member made (invitations, another computer of someone), and
+/// those made for another computer of theirs, are good for nothing any more. How many
+/// invitations. Not in a shared folder: its copies replay the same operations, whatever
+/// version reads them.
+fn drop_invites(conn: &Connection, member: &str) -> rusqlite::Result<usize> {
+    if crate::local::replaying().is_some() {
+        return Ok(0);
+    }
+    let n = conn.execute(
+        "DELETE FROM invites WHERE created_by = ?1 AND role != ''",
+        [member],
+    )?;
+    conn.execute(
+        "DELETE FROM invites WHERE created_by = ?1 OR member = ?1",
+        [member],
+    )?;
+    Ok(n)
+}
+
 async fn revoke(
     State(app): State<Arc<App>>,
     caller: Caller,
@@ -3613,6 +3632,7 @@ async fn revoke(
         "DELETE FROM join_groups WHERE member = ?1",
         [id.to_string()],
     )?;
+    let cancelled = drop_invites(&conn, &id.to_string())?;
     let by = member(&conn, caller.id)?
         .map(|x| x.name)
         .unwrap_or_default();
@@ -3620,7 +3640,11 @@ async fn revoke(
         &conn,
         "info",
         "Members",
-        &format!("{} removed", m.name),
+        &match cancelled {
+            0 => format!("{} removed", m.name),
+            1 => format!("{} removed, 1 invitation of theirs cancelled", m.name),
+            n => format!("{} removed, {n} invitations of theirs cancelled", m.name),
+        },
         &m.email,
         &by,
     );
@@ -4103,27 +4127,72 @@ async fn verify_log(State(app): State<Arc<App>>, caller: Caller) -> Res<Integrit
 
 // ---------- Backups ----------
 
-fn snapshot(app: &App) -> Result<Vec<u8>, ApiErr> {
-    let tmp = app
-        .dir
-        .join(format!("snapshot-{}.db", uuid::Uuid::new_v4()));
-    let made = app.copy_into(&tmp);
-    let bytes = made
-        .map_err(ApiErr::from)
-        .and_then(|()| std::fs::read(&tmp).map_err(|e| ApiErr::bad(&e.to_string())));
-    let _ = std::fs::remove_file(&tmp);
-    bytes
+/// A copy of the server's file made for one answer, erased once it is sent.
+struct Passing(std::path::PathBuf);
+
+impl Drop for Passing {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A file sent as it is read, a piece at a time, whatever its size (S-20); `passing`: erased
+/// once sent.
+fn send_file(
+    path: &std::path::Path,
+    passing: Option<Passing>,
+) -> Result<axum::response::Response, ApiErr> {
+    use std::io::Read;
+    let bad = |e: std::io::Error| ApiErr::bad(&e.to_string());
+    let file = std::fs::File::open(path).map_err(bad)?;
+    let len = file.metadata().map_err(bad)?.len();
+    // (The file is closed before the copy is erased: Windows asks for it.)
+    let pieces = futures_util::stream::unfold(Some((file, passing)), |state| async move {
+        let (mut file, passing) = state?;
+        let mut buf = vec![0u8; 1 << 20];
+        match file.read(&mut buf) {
+            Ok(0) => {
+                drop(file);
+                drop(passing);
+                None
+            }
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok(axum::body::Bytes::from(buf)), Some((file, passing))))
+            }
+            Err(e) => Some((Err(e), None)),
+        }
+    });
+    let mut r = axum::response::Response::new(axum::body::Body::from_stream(pieces));
+    r.headers_mut().insert(
+        axum::http::header::CONTENT_LENGTH,
+        axum::http::HeaderValue::from(len),
+    );
+    Ok(r)
+}
+
+/// One of the server's own backups, as `backup` sends its copy.
+pub(crate) fn send_backup(path: &std::path::Path) -> Result<axum::response::Response, ApiErr> {
+    send_file(path, None)
 }
 
 /// A copy of the whole server file (only sealed data, but also the server's certificate key and
 /// the members' authenticator keys: the app seals it with the backup key before keeping it).
-async fn backup(State(app): State<Arc<App>>, caller: Caller) -> Result<Vec<u8>, ApiErr> {
+async fn backup(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+) -> Result<axum::response::Response, ApiErr> {
     caller.can(Perm::Backups)?;
     {
         let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
         app.record(&conn, caller.event(Action::BackedUp))?;
     }
-    snapshot(&app)
+    let tmp = app
+        .dir
+        .join(format!("snapshot-{}.db", uuid::Uuid::new_v4()));
+    let passing = Passing(tmp.clone());
+    app.copy_into(&tmp).map_err(ApiErr::from)?;
+    send_file(&tmp, Some(passing))
 }
 
 /// Puts back a copy made by `backup` (same organization only). The current file is kept beside
@@ -4131,21 +4200,55 @@ async fn backup(State(app): State<Arc<App>>, caller: Caller) -> Result<Vec<u8>, 
 async fn restore(
     State(app): State<Arc<App>>,
     caller: Caller,
-    body: axum::body::Bytes,
+    body: axum::body::Body,
 ) -> Res<PushReply> {
-    restore_bytes(&app, &caller, &body)
+    use futures_util::StreamExt;
+    use std::io::Write;
+    // Nothing is written before the right to restore is known.
+    may_restore(&caller)?;
+    let tmp = Passing(restore_place(&app));
+    let bad = |e: String| ApiErr::bad(&e);
+    // S-20: written as it comes, whatever its size (256 MiB at most before, held in memory).
+    let mut file = std::fs::File::create(&tmp.0).map_err(|e| bad(e.to_string()))?;
+    let mut body = body.into_data_stream();
+    while let Some(piece) = body.next().await {
+        let piece = piece.map_err(|e| bad(e.to_string()))?;
+        file.write_all(&piece).map_err(|e| bad(e.to_string()))?;
+    }
+    file.sync_all().map_err(|e| bad(e.to_string()))?;
+    drop(file);
+    restore_from(&app, &caller, &tmp.0)
 }
 
-/// [`restore`], from bytes (a backup sent by the app, or one of the server's own, 0.5.4).
-pub(crate) fn restore_bytes(app: &Arc<App>, caller: &Caller, body: &[u8]) -> Res<PushReply> {
+fn may_restore(caller: &Caller) -> Result<(), ApiErr> {
     caller.can(Perm::Admins)?;
     if !caller.role.is_admin() {
         return Err(ApiErr::forbidden("Administrators only."));
     }
-    let tmp = app.dir.join(format!("restore-{}.db", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, body).map_err(|e| ApiErr::bad(&e.to_string()))?;
+    Ok(())
+}
+
+/// Where a backup waits before it takes the place of the server's file (same disk).
+fn restore_place(app: &App) -> std::path::PathBuf {
+    app.dir.join(format!("restore-{}.db", uuid::Uuid::new_v4()))
+}
+
+/// [`restore`] of one of the server's own backups (0.5.4), which stays where it is.
+pub(crate) fn restore_backup(
+    app: &Arc<App>,
+    caller: &Caller,
+    backup: &std::path::Path,
+) -> Res<PushReply> {
+    may_restore(caller)?;
+    let tmp = Passing(restore_place(app));
+    std::fs::copy(backup, &tmp.0).map_err(|e| ApiErr::bad(&e.to_string()))?;
+    restore_from(app, caller, &tmp.0)
+}
+
+/// The backup in `tmp`, checked, then in the place of the server's file.
+fn restore_from(app: &Arc<App>, caller: &Caller, tmp: &std::path::Path) -> Res<PushReply> {
     let check = (|| -> Result<(), ApiErr> {
-        let other = Connection::open(&tmp)?;
+        let other = Connection::open(tmp)?;
         let ok: String = other.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
         let same = db::meta_get(&other, "org_id")?;
         let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -4172,10 +4275,7 @@ pub(crate) fn restore_bytes(app: &Arc<App>, caller: &Caller, body: &[u8]) -> Res
         }
         Ok(())
     })();
-    if let Err(e) = check {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
+    check?;
     let mut conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     // Audit S-18: members removed since the backup stay removed.
     let removed: Vec<(String, i64)> = conn
@@ -4196,7 +4296,7 @@ pub(crate) fn restore_bytes(app: &Arc<App>, caller: &Caller, body: &[u8]) -> Res
     let _ = old.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
     drop(old);
     let _ = std::fs::remove_file(&keep);
-    let moved = std::fs::rename(&path, &keep).and_then(|_| std::fs::rename(&tmp, &path));
+    let moved = std::fs::rename(&path, &keep).and_then(|_| std::fs::rename(tmp, &path));
     for s in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(app.dir.join(format!("{}{s}", crate::DB_FILE)));
     }
@@ -4233,6 +4333,7 @@ pub(crate) fn restore_bytes(app: &Arc<App>, caller: &Caller, body: &[u8]) -> Res
             for t in ["member_keys", "join_groups"] {
                 conn.execute(&format!("DELETE FROM {t} WHERE member = ?1"), [id])?;
             }
+            drop_invites(&conn, id)?;
         }
     }
     let mut e = caller.event(Action::BackedUp);
