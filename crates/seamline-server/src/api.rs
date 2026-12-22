@@ -2375,6 +2375,8 @@ async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<seamline_prot
 // ---------- Records ----------
 
 const ROW_COLS: &str = "kind, id, space, sealed, rev, updated, deleted, changed, key_gen";
+/// The same for a file's piece, without its bytes (all of it in the index `records_pieces`).
+const PIECE_COLS: &str = "kind, id, space, x'', rev, updated, deleted, changed, key_gen";
 
 fn row_from(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -2396,24 +2398,22 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
     caller.full()?;
     let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
     let me = caller.id.to_string();
-    // 0.5.4: a file's pieces come by `/v1/pieces` when the file is opened; not even read here.
-    let cols = if req.lazy_blobs {
-        ROW_COLS.replace(
-            "sealed",
-            "CASE WHEN kind = 'blob' THEN x'' ELSE sealed END AS sealed",
-        )
-    } else {
-        ROW_COLS.to_owned()
-    };
+    // 0.5.4: a file's pieces come by `/v1/pieces` when the file is opened. S-19: then their
+    // lines are read from an index of their own: a line's numbers lie after its bytes, and
+    // SQLite goes through all of these to reach them (the whole Stack read from the disk at
+    // each start of each app).
+    let lazy = req.lazy_blobs;
+    let no_pieces = if lazy { "AND kind != 'blob'" } else { "" };
+    let since = req.since as i64;
     let mut st = conn.prepare(&format!(
-        "SELECT {cols}, seq FROM records WHERE seq > ?1 AND space IN (SELECT space FROM access WHERE member = ?2) ORDER BY seq LIMIT {PAGE}"
+        "SELECT {ROW_COLS}, seq FROM records INDEXED BY records_seq WHERE seq > ?1 {no_pieces} AND space IN (SELECT space FROM access WHERE member = ?2) ORDER BY seq LIMIT {PAGE}"
     ))?;
     // S-19: read one by one and stopped at PULL_BYTES (one row at least), never the thousand
     // rows of a page first: files' pieces made a gigabyte of them on a NAS.
     let mut rows: Vec<(Row, u64)> = vec![];
     let mut read = 0usize;
     let mut cut = false;
-    for r in st.query_map(params![req.since as i64, me], |r| {
+    for r in st.query_map(params![since, me], |r| {
         Ok((row_from(r)?, r.get::<_, i64>(9)? as u64))
     })? {
         let r = r?;
@@ -2425,6 +2425,25 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
         rows.push(r);
     }
     drop(st);
+    cut |= rows.len() == PAGE;
+    if lazy {
+        // Up to the same change number, then the first of both.
+        let last = rows.last().filter(|_| cut).map_or(i64::MAX, |r| r.1 as i64);
+        let mut st = conn.prepare(&format!(
+            "SELECT {PIECE_COLS}, seq FROM records INDEXED BY records_pieces
+             WHERE kind = 'blob' AND seq > ?1 AND seq < ?3 AND space IN (SELECT space FROM access WHERE member = ?2) ORDER BY seq LIMIT {PAGE}"
+        ))?;
+        for r in st.query_map(params![since, me, last], |r| {
+            Ok((row_from(r)?, r.get::<_, i64>(9)? as u64))
+        })? {
+            rows.push(r?);
+        }
+        rows.sort_by_key(|r| r.1);
+        if rows.len() >= PAGE {
+            rows.truncate(PAGE);
+            cut = true;
+        }
+    }
     let mut st = conn.prepare(&format!(
         "SELECT kind, id, seq FROM purged WHERE seq > ?1 AND space IN (SELECT space FROM access WHERE member = ?2) ORDER BY seq LIMIT {PAGE}"
     ))?;
@@ -2434,7 +2453,7 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut upto = db::seq(&conn)?;
-    if cut || rows.len() == PAGE {
+    if cut {
         upto = upto.min(rows.last().map_or(upto, |r| r.1));
     }
     if purged.len() == PAGE {
@@ -2444,6 +2463,8 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
     purged.retain(|p| p.2 <= upto);
     let mut out: Vec<Row> = rows.into_iter().map(|r| r.0).collect();
     let mut bytes: usize = out.iter().map(|r| r.sealed.len()).sum();
+    let there: BTreeSet<(String, String)> =
+        out.iter().map(|r| (r.kind.clone(), r.id.clone())).collect();
     // Spaces asked whole, in `(kind, id)` order, resumed after `full_after` for the first; what
     // does not fit comes back as `full_rest` / `full_after` for the next answer.
     let mut full_rest = vec![];
@@ -2456,22 +2477,38 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
             continue;
         }
         let (k0, i0) = after.take().unwrap_or_default();
-        let mut st = conn.prepare(&format!(
-            "SELECT {cols} FROM records WHERE space = ?1 AND (kind > ?2 OR (kind = ?2 AND id > ?3)) ORDER BY kind, id"
-        ))?;
+        // Kind by kind, the pieces from their index (S-19).
+        let kinds: Vec<String> = conn
+            .prepare(
+                "SELECT DISTINCT kind FROM records WHERE space = ?1 AND kind >= ?2 ORDER BY kind",
+            )?
+            .query_map(params![s.to_string(), k0], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let mut stopped = None;
-        for r in st.query_map(params![s.to_string(), k0, i0], row_from)? {
-            let r = r?;
-            if out.iter().any(|o| o.kind == r.kind && o.id == r.id) {
-                continue;
+        'space: for kind in kinds {
+            let from = if kind == k0 { i0.as_str() } else { "" };
+            let mut st = if lazy && kind == "blob" {
+                conn.prepare(&format!(
+                    "SELECT {PIECE_COLS} FROM records INDEXED BY records_pieces WHERE kind = 'blob' AND kind = ?2 AND space = ?1 AND id > ?3 ORDER BY id"
+                ))?
+            } else {
+                conn.prepare(&format!(
+                    "SELECT {ROW_COLS} FROM records WHERE space = ?1 AND kind = ?2 AND id > ?3 ORDER BY id"
+                ))?
+            };
+            for r in st.query_map(params![s.to_string(), kind, from], row_from)? {
+                let r = r?;
+                if there.contains(&(r.kind.clone(), r.id.clone())) {
+                    continue;
+                }
+                if bytes + r.sealed.len() > seamline_proto::org::PULL_BYTES && !out.is_empty() {
+                    stopped = Some(());
+                    break 'space;
+                }
+                bytes += r.sealed.len();
+                full_after = Some((r.kind.clone(), r.id.clone()));
+                out.push(r);
             }
-            if bytes + r.sealed.len() > seamline_proto::org::PULL_BYTES && !out.is_empty() {
-                stopped = Some(());
-                break;
-            }
-            bytes += r.sealed.len();
-            full_after = Some((r.kind.clone(), r.id.clone()));
-            out.push(r);
         }
         if stopped.is_some() {
             full_rest.push(s);

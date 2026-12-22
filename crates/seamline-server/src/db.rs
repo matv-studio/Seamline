@@ -131,6 +131,12 @@ pub fn configure(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS rekey_rows (space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE, kind TEXT NOT NULL, id TEXT NOT NULL, member TEXT NOT NULL, key_gen INTEGER NOT NULL, sealed BLOB NOT NULL, rev INTEGER NOT NULL, changed INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (space, kind, id)) STRICT;
          CREATE TABLE IF NOT EXISTS counter_keys (name TEXT NOT NULL, key TEXT NOT NULL, value INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (name, key)) STRICT;",
     )?;
+    // S-19: the rows of a space without going through the others', and the files' pieces without
+    // going through their bytes.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS records_space ON records(space, kind, id);
+         CREATE INDEX IF NOT EXISTS records_pieces ON records(seq, space, id, rev, updated, deleted, changed, key_gen, kind) WHERE kind = 'blob';",
+    )?;
     crate::serverlog::ensure(conn)?;
     Ok(())
 }

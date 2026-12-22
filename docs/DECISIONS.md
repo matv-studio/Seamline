@@ -256,7 +256,9 @@ Retours de l'utilisateur sur Cleis 0.5.3 (serveur Windows, organisation venue du
      l'admin d'une organisation hébergée ne remplace pas le programme du serveur ;
      l'organisation effacée emporte son dossier Stack et la copie d'avant restauration.
   7. Pull : les lignes lues une à une jusqu'à 24 Mio (un Go en mémoire possible avant) ; sans les
-     octets des fichiers, ils ne sont même plus lus.
+     octets des fichiers, ils ne sont même plus lus (index `records_pieces` : dans SQLite, lire
+     un nombre placé après 4 Mio d'octets les parcourt ; tout le Stack était lu sur le disque à
+     chaque démarrage de chaque appli, mesuré 0,25 s par Go même en mémoire).
 - Dossier partagé (rejeu) : les règles nouvelles d'acceptation n'y valent pas (chaque copie doit
   répondre pareil, quelle que soit sa version).
 - En suspens, à l'utilisateur : archive de mise à jour apportée par une appli (S-10) vérifiée
