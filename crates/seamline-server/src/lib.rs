@@ -115,6 +115,15 @@ impl ApiErr {
     pub fn bad(msg: &str) -> Self {
         Self(StatusCode::BAD_REQUEST, "bad_request", msg.into(), None)
     }
+    /// 0.5.10 (S-18): another space holds this use.
+    pub fn only_one() -> Self {
+        Self(
+            StatusCode::CONFLICT,
+            "only_one",
+            "The organization already has this space.".into(),
+            None,
+        )
+    }
     pub fn not_found(msg: &str) -> Self {
         Self(StatusCode::NOT_FOUND, "not_found", msg.into(), None)
     }
@@ -523,6 +532,14 @@ pub fn finish_rotation(conn: &Connection, cert: &[u8], key: &[u8]) -> rusqlite::
     db::meta_del(conn, "next_cert_at")
 }
 
+/// The SID in the answer of `whoami /user /fo csv /nh` (`"name","S-1-…"`).
+#[cfg(any(windows, test))]
+fn sid_in(csv: &str) -> Option<String> {
+    let sid = csv.trim().rsplit(',').next()?.trim_matches('"');
+    (sid.starts_with("S-1-") && sid[4..].bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+        .then(|| sid.to_owned())
+}
+
 /// The data folder is for the service account alone.
 pub(crate) fn restrict(dir: &Path) {
     #[cfg(unix)]
@@ -534,10 +551,14 @@ pub(crate) fn restrict(dir: &Path) {
     // account) and keeps SYSTEM, the Administrators and the account that made it.
     #[cfg(windows)]
     {
-        let me = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
-            (Ok(d), Ok(u)) if !u.ends_with('$') => Some(format!("{d}\\{u}:(OI)(CI)F")),
-            _ => None,
-        };
+        // 0.5.10: by its SID: the name made from USERDOMAIN is unknown in some sessions (over
+        // SSH), and icacls then changed nothing at all.
+        let me = std::process::Command::new("whoami")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .ok()
+            .and_then(|o| sid_in(&String::from_utf8_lossy(&o.stdout)))
+            .map(|sid| format!("*{sid}:(OI)(CI)F"));
         let mut args = vec![
             dir.as_os_str().to_owned(),
             "/inheritance:r".into(),
@@ -797,5 +818,17 @@ impl App {
                 delivery::send_sms(&cfg, &org, p, code)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sid_read_from_whoami() {
+        assert_eq!(
+            super::sid_in("\"example\\\\lea\",\"S-1-5-21-1-2-3-1001\"\r\n").as_deref(),
+            Some("S-1-5-21-1-2-3-1001")
+        );
+        assert_eq!(super::sid_in("access denied"), None);
     }
 }

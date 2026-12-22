@@ -209,3 +209,24 @@ Retours de l'utilisateur sur Cleis 0.5.3 (serveur Windows, organisation venue du
 - Jamais de secret ni de contenu d'enregistrement dans ce journal (sortes et identifiants
   seulement). Il n'est pas le journal d'activité chaîné et signé, qui reste tel quel.
 
+
+## S-18 — Ce qui appartient à l'organisation est tenu par le serveur (22/12/2026)
+
+- Demande : « tout ce qui peut être détenu par Seamline lié au serveur doit l'être », après les
+  couleurs des étiquettes perdues avec un dossier supprimé, un second « Uncategorized » né sur
+  un autre ordinateur, et des éléments remis après suppression puis refusés sans fin.
+- Acté :
+  1. Espaces uniques : le serveur sait quel espace tient un usage dont l'organisation n'a qu'un
+     (`State.only`, `NewSpace.only`, `/v1/spaces/only`). Deux ordinateurs ne peuvent plus en
+     créer deux ; le premier nommé reste. Le serveur n'apprend que le nom de l'usage : le
+     contenu, le nom et l'icône de l'espace restent scellés.
+  2. L'espace commun (`calendar`) et celui des admins ne se suppriment pas : l'appli y range ce
+     que toute l'organisation partage (couleurs des étiquettes et métiers, colonnes, choix du
+     Stack ; Cleis D-310).
+  3. Élément effacé puis remis : `Changes.again`, dit par l'appli qui savait l'effacement.
+- Pourquoi pas la date (reprendre toute ligne changée après l'effacement) : un ordinateur qui ne
+  savait pas encore aurait ramené des éléments supprimés (doublons fusionnés), et l'heure des
+  ordinateurs n'est pas sûre.
+- Aussi : dossier des données sous Windows, droits donnés au compte par son SID (`whoami /user`) ;
+  le nom tiré de USERDOMAIN est inconnu dans une session SSH et `icacls` ne changeait alors rien.
+- En suspens : aucun.

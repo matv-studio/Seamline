@@ -246,6 +246,7 @@ fn organization_flow() {
                 wrapped: wrap_key(&lea.account.public(), &k1, general.0.as_bytes()).unwrap(),
                 org_wrapped: Some(wrap_key(&org.public(), &k1, general.0.as_bytes()).unwrap()),
                 recovery_wrapped: None,
+                only: None,
             },
         )
         .unwrap();
@@ -593,6 +594,7 @@ fn organization_flow() {
                 wrapped: vec![1],
                 org_wrapped: None,
                 recovery_wrapped: None,
+                only: None,
             },
         )
         .unwrap_err();
@@ -609,6 +611,7 @@ fn organization_flow() {
                 wrapped: wrap_key(&lea.account.public(), &k_acc, acc.0.as_bytes()).unwrap(),
                 org_wrapped: None,
                 recovery_wrapped: None,
+                only: None,
             },
         )
         .unwrap();
@@ -832,6 +835,7 @@ fn organization_flow() {
                 wrapped: wrap_key(&lea.account.public(), &k1, tmp.0.as_bytes()).unwrap(),
                 org_wrapped: None,
                 recovery_wrapped: None,
+                only: None,
             },
         )
         .unwrap();
@@ -1553,6 +1557,7 @@ fn big_pulls_come_in_parts() {
                 wrapped: wrap_key(&lea.account.public(), &k, space.0.as_bytes()).unwrap(),
                 org_wrapped: Some(wrap_key(&org.public(), &k, space.0.as_bytes()).unwrap()),
                 recovery_wrapped: None,
+                only: None,
             },
         )
         .unwrap();
@@ -2206,6 +2211,7 @@ fn another_computer_of_a_member() {
                 wrapped: wrap_key(&lea.account.public(), &k1, general.0.as_bytes()).unwrap(),
                 org_wrapped: None,
                 recovery_wrapped: None,
+                only: None,
             },
         )
         .unwrap();
@@ -2540,6 +2546,7 @@ fn reserved_space_owner() {
                 wrapped: wrap_key(&lea.account.public(), &k_acc, acc.0.as_bytes()).unwrap(),
                 org_wrapped: None,
                 recovery_wrapped: None,
+                only: None,
             },
         )
         .unwrap();
@@ -2648,6 +2655,7 @@ fn reserved_space_owner() {
                 wrapped: wrap_key(&tom.account.public(), &k_gen, general.0.as_bytes()).unwrap(),
                 org_wrapped: None,
                 recovery_wrapped: None,
+                only: None,
             },
         )
         .unwrap();
@@ -2902,4 +2910,101 @@ fn hosted_organizations() {
     let none = Client::new(&format!("{}/o/none", srv.addr), sam.client.trust.clone());
     assert!(none.get::<Hello>("/v1/hello").is_err());
     srv.stop();
+}
+
+/// S-18 (0.5.10): a row erased then written again later is taken, an older copy is not, nor a
+/// mailbox; a use of which the organization has one is held by one space, never deleted when
+/// everything shared is in it.
+#[test]
+fn erased_rows_put_back_and_only_spaces() {
+    let dir = tempdir();
+    let code = App::init(&dir, "Example Studio", &[]).unwrap();
+    let app = App::open(&dir).unwrap();
+    let srv = Server::start_app(app, dir);
+    let mut lea = join(&srv.addr, &code, "Lea", "lea@example-studio.com").unwrap();
+    lea.sign_in(None).unwrap();
+    let k = SymmetricKey::generate().unwrap();
+    let make = |lea: &Person, only: Option<&str>| {
+        let id = SpaceId::new();
+        lea.client
+            .call::<_, PushReply>(
+                "/v1/spaces",
+                &NewSpace {
+                    id,
+                    sealed: vec![1],
+                    mode: SpaceMode::EndToEnd,
+                    reserved: false,
+                    wrapped: wrap_key(&lea.account.public(), &k, id.0.as_bytes()).unwrap(),
+                    org_wrapped: None,
+                    recovery_wrapped: None,
+                    only: only.map(str::to_owned),
+                },
+            )
+            .map(|_| id)
+    };
+    let cal = make(&lea, Some("calendar")).unwrap();
+    assert_eq!(lea.state().only["calendar"], cal);
+    // Another computer making it at the same time is told so.
+    let e = make(&lea, Some("calendar")).unwrap_err();
+    assert_eq!(e.code(), Some("only_one"));
+    assert!(make(&lea, Some("Not a use")).is_err());
+    // One made before 0.5.10 is named; the first named keeps it.
+    let (a, b) = (make(&lea, None).unwrap(), make(&lea, None).unwrap());
+    for (asked, kept) in [(a, a), (b, a)] {
+        let r: OnlySpace = lea
+            .client
+            .call(
+                "/v1/spaces/only",
+                &OnlySpace {
+                    only: "unfiled".into(),
+                    space: asked,
+                },
+            )
+            .unwrap();
+        assert_eq!(r.space, kept);
+    }
+    // The shared one stays; the other may go, its use free again.
+    let del = |id: SpaceId| {
+        lea.client
+            .call::<_, PushReply>("/v1/spaces/delete", &IdOnly { id: id.0 })
+    };
+    assert!(del(cal).is_err());
+    del(a).unwrap();
+    assert!(!lea.state().only.contains_key("unfiled"));
+
+    let mbox = |changed| {
+        let mut r = row(cal, &k, "m", "mailbox", changed, 1);
+        r.kind = "mbox".into();
+        r
+    };
+    let id = |kind: &str, id: &str| (kind.to_owned(), id.to_owned());
+    let push = |rows: Vec<Row>, purged, again| -> PushReply {
+        lea.client
+            .call(
+                "/v1/push",
+                &Changes {
+                    rows,
+                    purged,
+                    again,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    let r = push(vec![row(cal, &k, "e", "v1", 5, 1), mbox(5)], vec![], vec![]);
+    assert!(r.refused.is_empty());
+    push(vec![], vec![id("entry", "e"), id("mbox", "m")], vec![]);
+    // From a computer that did not know (even changed later): refused.
+    let r = push(vec![row(cal, &k, "e", "v1", 9, 1)], vec![], vec![]);
+    assert_eq!(r.refused_why, vec!["erased on the server"]);
+    // Ctrl+Z: taken, and the others get it, not its erasure.
+    let r = push(
+        vec![row(cal, &k, "e", "v1", 9, 1), mbox(9)],
+        vec![],
+        vec![id("entry", "e"), id("mbox", "m")],
+    );
+    assert_eq!(r.refused, vec![id("mbox", "m")]);
+    let ch: Changes = lea.client.call("/v1/pull", &Pull::default()).unwrap();
+    assert!(ch.rows.iter().any(|r| r.id == "e"));
+    assert_eq!(ch.purged, vec![id("mbox", "m")]);
 }

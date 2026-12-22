@@ -1155,6 +1155,9 @@ pub struct State {
     /// date of a move made before the new place kept it (`moved_in`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub here_since: Option<i64>,
+    /// 0.5.10 (S-18): the spaces of which an organization has one, by use (`NewSpace::only`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub only: std::collections::BTreeMap<String, SpaceId>,
 }
 
 /// 0.5.5: a move kept by the new place (`POST /v1/moved-in`, Super Admin), so that every Super
@@ -1343,6 +1346,11 @@ pub struct Changes {
     pub full_rest: Vec<SpaceId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_after: Option<(String, String)>,
+    /// 0.5.10 (S-18), in a push: `(kind, id)` of `rows` written again by an app that knew they
+    /// were erased (Ctrl+Z after a deletion): the server takes them back. Without it, a row
+    /// erased there stays refused: an older copy never brings it back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub again: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1391,6 +1399,29 @@ pub struct NewSpace {
     pub org_wrapped: Option<Vec<u8>>,
     #[serde(with = "b64::opt", default)]
     pub recovery_wrapped: Option<Vec<u8>>,
+    /// 0.5.10 (S-18): the organization has one space of this use only (`calendar`, `unfiled`,
+    /// `admins`…, a name of the apps'); refused (`only_one`) when another one holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<String>,
+}
+
+/// 0.5.10 (S-18): `POST /v1/spaces/only`: the space that holds a use of which an organization
+/// has one. The first asked keeps it; the answer (`State::only`'s value) says which.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlySpace {
+    pub only: String,
+    pub space: SpaceId,
+}
+
+/// The uses whose space is never deleted: the organization's common space (its calendar, its
+/// Stack, its shared choices) and its admins' one.
+pub const KEPT_SPACES: &[&str] = &["calendar", "admins"];
+
+/// Whether `s` names a use (`State::only`): 1 to 32 lower-case letters, digits or dots.
+pub fn is_space_use(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
 }
 
 /// A whole space under a new key (screen 10): every row re-sealed, the key wrapped again for

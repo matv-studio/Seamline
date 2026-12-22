@@ -1,5 +1,11 @@
 # Seamline — état
 
+## 22/12/2026 — 0.5.10 en préparation (S-18)
+0.5.9 est publiée et installée sur le serveur du bureau. 0.5.10 : espaces uniques tenus par le
+serveur, élément effacé puis remis, droits Windows par SID. Pas d'étiquette ni de build avant
+l'accord de l'utilisateur (audit de Cleis et Seamline d'abord). Cleis suit (D-310), pris par
+`rev` en attendant l'étiquette.
+
 ## 18/12/2026 — 0.5.5 en préparation (S-14)
 Retours de Cleis 0.5.3 : déplacement gardé par la nouvelle place (`/v1/moved-in`), dossier des
 données changé sur la même machine (`/v1/storage/relocate`, pointeur, dossiers de la machine),

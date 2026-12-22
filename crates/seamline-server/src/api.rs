@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use seamline_crypto::{VerifyingKey, hex, sha256, verify};
 use seamline_proto::org::*;
 use seamline_proto::{MemberId, SpaceId};
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -73,6 +74,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/cal/{file}", get(published_calendar))
         .route("/v1/spaces/update", post(update_space))
         .route("/v1/spaces/delete", post(delete_space))
+        .route("/v1/spaces/only", post(only_space).layer(small()))
         .route("/v1/me/code", post(code_setup))
         .route("/v1/me/code/confirm", post(code_confirm))
         .route("/v1/versions", post(versions))
@@ -2357,6 +2359,7 @@ async fn state(State(app): State<Arc<App>>, caller: Caller) -> Res<seamline_prot
         } else {
             None
         },
+        only: only_spaces(&conn)?,
     }))
 }
 
@@ -2475,6 +2478,7 @@ async fn pull(State(app): State<Arc<App>>, caller: Caller, Json(req): Json<Pull>
         seq: upto,
         full_rest,
         full_after,
+        again: vec![],
     }))
 }
 
@@ -2558,6 +2562,10 @@ async fn push(
             None if row.deleted.is_some() => Perm::Delete,
             _ => Perm::Edit,
         };
+        let erased = ex.is_none()
+            && conn
+                .prepare("SELECT 1 FROM purged WHERE kind = ?1 AND id = ?2")?
+                .exists([&row.kind, &row.id])?;
         let allowed = caller.role.can(Perm::Edit)
             && caller.role.can(perm)
             // Mockup 58e (D-193): the members' groups are made and changed by admins only.
@@ -2571,9 +2579,15 @@ async fn push(
                             || caller.role.is_admin()
                             || !no_edit(&conn, ex.space, caller.id)?)
                 }
-                None => !conn
-                    .prepare("SELECT 1 FROM purged WHERE kind = ?1 AND id = ?2")?
-                    .exists([&row.kind, &row.id])?,
+                None => {
+                    // S-18: written again by an app that knew it was erased (Ctrl+Z). An older
+                    // copy, brought by a computer that did not know yet, stays refused; so does
+                    // a mailbox's record, which holds a sign-in: once disconnected, it only
+                    // comes back under a new id.
+                    !erased
+                        || (row.kind != "mbox"
+                            && req.again.iter().any(|(k, i)| *k == row.kind && *i == row.id))
+                }
             };
         if !allowed {
             let reason = if !caller.role.can(Perm::Edit) || !caller.role.can(perm) {
@@ -2593,6 +2607,12 @@ async fn push(
             };
             refuse(&mut refused, reason);
             continue;
+        }
+        if erased {
+            conn.execute(
+                "DELETE FROM purged WHERE kind = ?1 AND id = ?2",
+                [&row.kind, &row.id],
+            )?;
         }
         if ex.is_some() {
             conn.execute(
@@ -2727,7 +2747,20 @@ async fn create_space(
             return Err(ApiErr::bad("A reserved space is end-to-end."));
         }
     }
+    let mut only = only_spaces(&conn)?;
+    if let Some(u) = &req.only {
+        if !is_space_use(u) {
+            return Err(ApiErr::bad("Unknown use of a space."));
+        }
+        if only.contains_key(u) {
+            return Err(ApiErr::only_one());
+        }
+    }
     let tx = conn.unchecked_transaction()?;
+    if let Some(u) = req.only.clone() {
+        only.insert(u, req.id);
+        db::meta_set_json(&conn, ONLY, &only)?;
+    }
     conn.execute(
         "INSERT INTO spaces(id, sealed, mode, key_gen, org_wrapped, recovery_wrapped, created, reserved, owner) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8)",
         params![req.id.to_string(), req.sealed, mode_str(req.mode), req.org_wrapped, req.recovery_wrapped, now(), req.reserved, req.reserved.then(|| caller.id.to_string())],
@@ -2754,6 +2787,51 @@ async fn create_space(
         refused: vec![],
         ..Default::default()
     }))
+}
+
+/// The spaces of which the organization has one (S-18), by use.
+const ONLY: &str = "only_spaces";
+
+/// Those still there (a restored or older file may name one that is not).
+fn only_spaces(conn: &Connection) -> rusqlite::Result<BTreeMap<String, SpaceId>> {
+    let mut m: BTreeMap<String, SpaceId> = db::meta_json(conn, ONLY).unwrap_or_default();
+    let mut gone = vec![];
+    for (u, id) in &m {
+        if !space_exists(conn, *id)? {
+            gone.push(u.clone());
+        }
+    }
+    for u in gone {
+        m.remove(&u);
+    }
+    Ok(m)
+}
+
+/// S-18: names the space of a use the organization has one of, for one made before 0.5.10; the
+/// first one named keeps it.
+async fn only_space(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(req): Json<OnlySpace>,
+) -> Res<OnlySpace> {
+    caller.can(Perm::Manage)?;
+    if !is_space_use(&req.only) {
+        return Err(ApiErr::bad("Unknown use of a space."));
+    }
+    let conn = app.db.lock().unwrap_or_else(|e| e.into_inner());
+    let mut only = only_spaces(&conn)?;
+    if let Some(id) = only.get(&req.only) {
+        return Ok(Json(OnlySpace { space: *id, ..req }));
+    }
+    if !space_exists(&conn, req.space)? {
+        return Err(ApiErr::not_found("No such space."));
+    }
+    if !has_key(&conn, req.space, caller.id)? {
+        return Err(ApiErr::forbidden("You do not hold this space's key."));
+    }
+    only.insert(req.only.clone(), req.space);
+    db::meta_set_json(&conn, ONLY, &only)?;
+    Ok(Json(req))
 }
 
 async fn rekey(
@@ -4281,7 +4359,18 @@ async fn delete_space(
         return Err(ApiErr::not_found("No such space."));
     }
     guard_reserved(&conn, &caller, SpaceId(req.id))?;
+    let mut only = only_spaces(&conn)?;
+    if only
+        .iter()
+        .any(|(u, s)| s.0 == req.id && KEPT_SPACES.contains(&u.as_str()))
+    {
+        return Err(ApiErr::forbidden(
+            "This space holds what the whole organization shares: it stays.",
+        ));
+    }
     let tx = conn.unchecked_transaction()?;
+    only.retain(|_, s| s.0 != req.id);
+    db::meta_set_json(&conn, ONLY, &only)?;
     for t in ["versions", "records", "purged", "access"] {
         conn.execute(&format!("DELETE FROM {t} WHERE space = ?1"), [&id])?;
     }

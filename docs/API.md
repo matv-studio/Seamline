@@ -4,6 +4,16 @@ Ce que chaque version change pour Cleis, Reelin et les applis à venir : routes,
 Règle (S-03) : ajout seulement, `#[serde(default)]`, jamais de renommage ; une appli suit en changeant
 son étiquette. Détails et raisons : `docs/DECISIONS.md`.
 
+## v0.5.10 (non publiée)
+
+| Quoi | Changement | Ce que l'appli fait |
+| --- | --- | --- |
+| `POST /v1/push` | `Changes.again` : `Vec<(sorte, id)>`, les lignes de `rows` réécrites par une appli qui savait qu'elles étaient effacées (Ctrl+Z après une suppression) : le serveur les reprend et oublie l'effacement (S-18). Sans `again`, une ligne effacée reste refusée (« erased on the server »). `mbox` jamais repris. | `Changes` reçoit un champ : ajouter `again` (ou `..Default::default()`) aux constructions. |
+| `NewSpace.only` | `Option<String>` : l'usage d'un espace unique (`calendar`, `unfiled`, `admins`… : 1 à 32 lettres minuscules, chiffres ou points) ; refusé `409 only_one` quand un autre espace le tient déjà | Le donner à la création ; sur `only_one`, prendre l'espace de `State.only`. Ajouter `only: None` aux constructions. |
+| `State.only` | `BTreeMap<String, SpaceId>` : quel espace tient chaque usage | Toujours employer cet espace pour l'usage. |
+| `POST /v1/spaces/only` | Nouvelle écriture (droit `Manage`, clé de l'espace) `OnlySpace {only, space}` → `OnlySpace` : nomme l'espace d'un usage pour une organisation d'avant 0.5.10 ; le premier nommé reste, la réponse dit lequel | Une fois par usage absent de `State.only`. |
+| `POST /v1/spaces/delete` | Refusé (`forbidden`) pour l'espace `calendar` et l'espace `admins` (`KEPT_SPACES`) : ils tiennent ce que toute l'organisation partage | Ne pas proposer Supprimer pour eux. |
+
 ## v0.5.9 (21/12/2026)
 
 Same API as 0.5.8 (0.5.8 was never built: its `Cargo.lock` was out of date).
