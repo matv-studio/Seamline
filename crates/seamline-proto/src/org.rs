@@ -435,11 +435,6 @@ impl Default for LockParts {
 }
 
 impl LockParts {
-    /// The parts, by the keys the app uses.
-    pub const KEYS: [&'static str; 6] = [
-        "vault", "library", "contacts", "calendar", "mail", "billing",
-    ];
-
     pub fn has(&self, part: &str) -> bool {
         match part {
             "vault" => self.vault,
@@ -1017,13 +1012,6 @@ pub struct MemberView {
     /// (groups are sealed: the server cannot); shown to those who manage members.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub join_groups: Vec<crate::GroupId>,
-}
-
-impl MemberView {
-    /// What the role allows (`role`), narrowed in `space`.
-    pub fn may_in(&self, role: &Role, space: SpaceId, p: Perm) -> bool {
-        role.can(p) && self.limits.get(&space).is_none_or(|l| l.allows(p))
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

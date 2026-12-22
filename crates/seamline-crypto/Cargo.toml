@@ -28,8 +28,5 @@ ring = { version = "0.17", optional = true }
 # RS256 checks of identity-provider tokens (organization server, D-64).
 rs256 = ["dep:ring"]
 
-[dev-dependencies]
-serde_json.workspace = true
-
 [lints]
 workspace = true
